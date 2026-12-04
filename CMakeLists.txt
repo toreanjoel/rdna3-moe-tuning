@@ -80,6 +80,15 @@ if(STRATA_HIP_GFX906)
   set(STRATA_ENABLE_CUDA ON CACHE BOOL "" FORCE)
 endif()
 option(STRATA_ENABLE_HIP "Build the HIP targets for wave32 AMD GPUs (gfx1100, gfx1201; gfx1012/gfx1030 unvalidated)" OFF)
+# The model shape the kernels are compiled for (include/strata/core/geometry.hpp): FLASH_NEXT (default, engine/strata)
+# or QWEN4_35B (Qwen4-35B-A3B, engine/strata-qwen4-35b; rdna3 fork).  One shape per build folder.
+set(STRATA_GEOMETRY "FLASH_NEXT" CACHE STRING "Compiled model shape: FLASH_NEXT or QWEN4_35B")
+set_property(CACHE STRATA_GEOMETRY PROPERTY STRINGS FLASH_NEXT QWEN4_35B)
+if(STRATA_GEOMETRY STREQUAL "QWEN4_35B")
+  add_compile_definitions(STRATA_GEOMETRY_QWEN4_35B=1)
+elseif(NOT STRATA_GEOMETRY STREQUAL "FLASH_NEXT")
+  message(FATAL_ERROR "STRATA_GEOMETRY must be FLASH_NEXT or QWEN4_35B, not ${STRATA_GEOMETRY}")
+endif()
 option(STRATA_PREFILL_MMQ "Build the optional GGML MMQ prefill path for HIP" OFF)
 # MMQ prompt kernels for Q4_K / Q5_K / Q5_1 / Q6_K (Unsloth's UD-Q4/Q5/Q6_K_XL experts; on HIP also the dense GGUF
 # projections, STRATA_DENSE_MMQ).  On by default since MODEL-UPDATE Phase 1: on CUDA they are their own library

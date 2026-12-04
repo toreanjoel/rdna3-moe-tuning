@@ -67,8 +67,42 @@ struct ModelGeometry {
     constexpr int64_t n_gdn_layers() const { return n_layers - n_qsa_layers(); }
 };
 
+/// Qwen4-35B-A3B (also qwen4exp): the same layer design as Flash-Next at a smaller width.  Values from the
+/// Unsloth GGUF's metadata (2026-12-04 release); the trunk is 40 blocks, the in-file MTP block is moved out by
+/// tools/qwen4_strata_gguf.py.
+inline constexpr ModelGeometry qwen4_35b_geometry() {
+    ModelGeometry g{};
+    g.n_embd = 2048;
+    g.n_layers = 40;
+    g.ssm_v_heads = 32;
+    g.ssm_conv_channels = 2 * 128 * 16 + 128 * 32;   // 8192
+    g.ssm_value_dim = 128 * 32;                      // 4096
+    g.n_head = 16;
+    g.hc_lr = 256;
+    g.n_expert = 256;
+    g.n_expert_used = 8;
+    g.n_ff = 512;
+    g.n_ff_shexp = 512;
+    return g;
+}
+
 /// The shape the kernels are compiled for.  A kernel that fixes a dimension at compile time asserts it here.
+/// One source tree builds one binary per shape: the default is Qwen3.8-Flash-Next (engine/strata); configure with
+/// -DSTRATA_GEOMETRY=QWEN4_35B for Qwen4-35B-A3B (engine/strata-qwen4-35b).  Flash-Next's constants are unchanged.
+#if defined(STRATA_GEOMETRY_QWEN4_35B)
+inline constexpr ModelGeometry kCompiledGeometry = qwen4_35b_geometry();
+#else
 inline constexpr ModelGeometry kCompiledGeometry{};
+#endif
+/// The compiled shape's dimensions as plain constants, for kernels that size arrays and launch grids with them.
+inline constexpr int kN = (int) kCompiledGeometry.n_embd;          ///< 2560 | 2048
+inline constexpr int kHC = (int) kCompiledGeometry.hc;             ///< 4
+inline constexpr int kD = kN * kHC;                                ///< 10240 | 8192
+inline constexpr int kLR = (int) kCompiledGeometry.hc_lr;          ///< 320 | 256
+inline constexpr int kFF = (int) kCompiledGeometry.n_ff;           ///< 640 | 512
+inline constexpr int kNE = (int) kCompiledGeometry.n_expert;       ///< 512 | 256
+inline constexpr int kTopK = (int) kCompiledGeometry.n_expert_used;   ///< 10 | 8
+inline constexpr int kLayers = (int) kCompiledGeometry.n_layers;   ///< 48 | 40
 
 /// True for the full-attention layers.  `docs/semantics.md` gives this twice over - `full_attention_interval
 /// = 4` and an explicit `attention.compress_ratios` array - and `read_geometry` checks that the two agree.

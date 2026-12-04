@@ -140,15 +140,25 @@ def main():
             print(f"  trunk {done / 1e9:6.2f} / {total / 1e9:.2f} GB", flush=True)
     w.close()
 
-    # --- the second shard is unchanged: a symlink (its split.tensors.count is checked against shard 1's below)
-    link = out / s2.name
-    if link.is_symlink() or link.exists():
-        link.unlink()
-    link.symlink_to(os.path.relpath(s2.resolve(), out))
-    s2_count = field_value(r2, "split.tensors.count")
-    if s2_count is not None and int(s2_count) != len(trunk) + n_s2:
-        print(f"note: shard 2 declares split.tensors.count = {s2_count}; shard 1 now declares {len(trunk) + n_s2}. "
-              "Strata reads the count from shard 1; llama.cpp will not load this rewritten pair (use the original).")
+    # --- the second shard's tensors are unchanged; every shard must declare the pair's tensor count (Strata's
+    # GgufModel::validate_split, iq_pack.check_split), so shard 2 is copied and that one integer patched in place
+    # (a fixed-width value: the header keeps its size, the tensor data its offsets)
+    dst2 = out / s2.name
+    if dst2.is_symlink() or dst2.exists():
+        dst2.unlink()
+    new_count = len(trunk) + n_s2
+    if field_value(r2, "split.tensors.count") is not None and int(field_value(r2, "split.tensors.count")) != new_count:
+        import shutil
+        print(f"copying {s2.name} ({s2.stat().st_size / 1e9:.1f} GB) to patch split.tensors.count -> {new_count}", flush=True)
+        shutil.copyfile(s2, dst2)
+        rw = gguf.GGUFReader(dst2, "r+")
+        f = rw.fields["split.tensors.count"]
+        f.parts[f.data[0]][0] = new_count
+        del rw
+        check = gguf.GGUFReader(dst2)
+        assert int(field_value(check, "split.tensors.count")) == new_count and len(check.tensors) == n_s2
+    else:
+        dst2.symlink_to(os.path.relpath(s2.resolve(), out))
 
     # --- MTP block: its own single-file GGUF, the trunk's metadata with block_count = n_trunk + n_mtp
     om = out / "mtp" / f"mtp-{s1.name.split('-0000')[0]}.gguf"

@@ -33,7 +33,8 @@ inline bool geometry_from_gguf(const strata::GgufFile& meta, ModelGeometry& g, i
     if (!err.empty()) return false;
     const strata::ModelFamily family = strata::model_family(meta);
     const std::string p = std::string(strata::model_family_arch(family)) + ".";
-    g = ModelGeometry{};
+    // qwen4exp starts from the compiled shape (Flash-Next | Qwen4-35B-A3B), every other family from the struct defaults
+    g = family == strata::ModelFamily::Qwen4Exp ? kCompiledGeometry : ModelGeometry{};
     g.family = family;
     // a key the file carries replaces the default; `required` keys were checked present by the guard
     auto num = [&](const char* key, int64_t& dst) {
@@ -97,7 +98,7 @@ inline bool geometry_from_gguf(const strata::GgufFile& meta, ModelGeometry& g, i
 /// defaults, Flash-Next's), as "<what> is <got>, this engine's kernels are built for <want>"; empty when none.
 /// n_expert and top-k are run-time sizes (the Coder ships 256 experts) and n_vocab is the embedding's business.
 inline std::string compiled_geometry_mismatch(const ModelGeometry& g) {
-    const ModelGeometry c;
+    const ModelGeometry& c = kCompiledGeometry;
     if (g.family != c.family)
         return std::string("the model is ") + strata::model_family_title(g.family) + ", this engine's kernels are built "
                "for " + strata::model_family_title(c.family);

@@ -42,13 +42,14 @@
 #define STRATA_F16_DEVICE 0
 #endif
 
+#include "strata/core/geometry.hpp"
 namespace strata::prefill::fused::f16 {
 
 constexpr int AB = 80;           // activation / H bytes per 64 values: 64 codes, {d0, d1}, {sum0, sum1}
 constexpr int THREADS = 256;
 constexpr int ROWS = 128;        // weight rows per work item
-constexpr int GU_NFB = 640 / 64, D_NFB = 2560 / ROWS;   // work items per tile: 64 features, 128 output rows
-constexpr int GU_ACT_LD = 2560 / 64 * AB, H_LD = 640 / 64 * AB;   // bytes per activation / H row
+constexpr int GU_NFB = strata::core::kFF / 64, D_NFB = strata::core::kN / ROWS;   // work items per tile: 64 features, 128 output rows (n_ff 640 | 512, n_embd 2560 | 2048)
+constexpr int GU_ACT_LD = strata::core::kN / 64 * AB, H_LD = strata::core::kFF / 64 * AB;   // bytes per activation / H row
 
 /// STRATA_PF_F16=1 (on top of STRATA_PF_FUSED=1): the covered formats take the F16 kernels on gfx11.
 /// [claude] R2-L4: only '1' here.  STRATA_PF_F16=2 (what every aibox gfx1100 profile runs) turns on the fused-IQ F16 path
@@ -244,7 +245,7 @@ __device__ __forceinline__ void down_epilogue(const v8f (&acc)[BN / 16], uint8_t
 #pragma unroll
         for (int q = 0; q < 8; ++q) {
             const int flat = q * 32 + lane, t = j * 16 + (flat >> 4);
-            if (t < nrows) dm[(size_t) (row0 + t) * 2560 + r0 + (flat & 15)] = tile[flat];
+            if (t < nrows) dm[(size_t) (row0 + t) * strata::core::kN + r0 + (flat & 15)] = tile[flat];
         }
         __builtin_amdgcn_wave_barrier();
     }

@@ -19,7 +19,10 @@ SETUPS = sorted(p.stem for p in (Path(__file__).resolve().parent / "configs").gl
 PACKS = {"iq3xxs": ("iq3_xxs", "IQ3_XXS/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"),
          "iq3": ("iq3_s", "IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf"),   # setup.py's folder names
          "iq4": ("unsloth-ud-iq4_xs", "unsloth-UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf"),
-         "q4": ("unsloth-ud-q4_k_xl", "unsloth-UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf")}
+         "q4": ("unsloth-ud-q4_k_xl", "unsloth-UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf"),
+         # Qwen4-35B-A3B (engine/strata-qwen4-35b): the Unsloth GGUF rewritten by tools/qwen4_strata_gguf.py, its pack by
+         # tools/iq_pack.py --compat-bf16 (no experts.bin: every expert is resident, read from the GGUF); README "Qwen4-35B-A3B"
+         "qwen4": ("qwen4-35b-iq4xs", "Qwen4-35B-A3B/UD-IQ4_XS-strata/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")}
 
 
 def fill(value, subst):
@@ -66,14 +69,16 @@ def config(setup, data, gpus=None, vision=True):
         cfg["args"] = [a for a in cfg["args"] if a != "--vision"]
     pack = data / "packs" / PACKS[setup.split("-")[0]][0]
     shard = data / "models" / PACKS[setup.split("-")[0]][1]
+    # the MTP head the config's --mtp names (Flash-Next: data/mtp/rt*, Qwen4-35B-A3B: data/mtp/qwen4-35b/rt-q8_0)
+    mtp = Path(cfg["args"][cfg["args"].index("--mtp") + 1]) if "--mtp" in cfg["args"] else data / "mtp" / "rt"
     need = {"engine": Path(cfg["exe"]), "GGUF shard 1": shard, "pack index": pack / "index.txt",
-            "tokenizer": Path(cfg["tokenizer"]) / "vocab.json", "MTP head": data / "mtp" / "rt" / "experts.bin"}
+            "tokenizer": Path(cfg["tokenizer"]) / "vocab.json", "MTP head": mtp / "experts.bin"}
     if vision:
         need |= {"vision encoder": Path(cfg["vision"]["exe"]), "mmproj": Path(cfg["vision"]["mmproj"])}
     missing = [f"{what}: {path}" for what, path in need.items() if not path.is_file()]
     if missing:
         sys.exit("missing (rdna3/README.md, step 4):\n  " + "\n  ".join(missing))
-    if not (pack / "experts.bin").is_file():
+    if cfg.pop("experts_bin", True) and not (pack / "experts.bin").is_file():
         # the measured setups read the experts from one prepacked file (rdna3/README.md, step 5)
         sys.exit(f"{pack / 'experts.bin'} is missing; write it once with\n"
                  f"  STRATA_GGUF_PY={ROOT / 'third_party/llama.cpp/gguf-py'} .venv/bin/python tools/iq_pack.py "
