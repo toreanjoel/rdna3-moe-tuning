@@ -316,6 +316,9 @@ private:
     int32_t *grp_start_ = nullptr, *grp_counts_ = nullptr;
     float* hit_xs_ = nullptr;
     void* hit_scratch_ = nullptr;
+    int nat_gu_ = -1, nat_d_ = -1;          // rdna3-moe-tuning: native-format MTP experts (experts.txt)
+    size_t nat_bytes_ = 0;
+    void *nat_xq_ = nullptr, *nat_scratch_ = nullptr;
     float* sh_scratch_ = nullptr;
     uint16_t* x_bf16_ = nullptr;
     float* head_logits_ = nullptr;

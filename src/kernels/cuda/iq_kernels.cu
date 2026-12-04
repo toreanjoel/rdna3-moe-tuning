@@ -4863,7 +4863,45 @@ __global__ void __launch_bounds__(256) native_down_lds_kernel(const unsigned lon
 // [r0, r0 + 32): gate rows r0.. and up rows r0.. (64 weight rows, the same per-(row, entry) sums as mode 7), so
 // one 32-lane warp per entry holds exactly one q8_1 block of h and runs quantize_q8_1_kernel's own code on it -
 // bitwise the separate kernels' hq, two launches fewer per call.
-template<int TG>
+// rdna3-moe-tuning STRATA_GU_N: DotG<22, 1> for NT token rows at once - the weight words (grid rows, sign masks, scales)
+// decoded once, then each row's dp4a chain exactly as DotG<22, 1> (integer sums, the same float d * sumi)
+template<int NT>
+__device__ __forceinline__ void dotg22_n(const void* vbq, const block_q8_1* x0, int xb, int kbx, int iqs,
+                                         const uint64_t* grid, float (&r)[NT]) {
+    const block_iq2_s* bq2 = (const block_iq2_s*) vbq + kbx;
+    const int qs_packed = get_int_b2(bq2->qs, iqs / 2);
+    const uint8_t* qs = (const uint8_t*) &qs_packed;
+    const int qh = bq2->qh[iqs / 2];
+    const int signs_packed_32 = get_int_b2(bq2->qs, QK_K / 32 + iqs / 2);
+    const uint8_t* signs_packed_8 = (const uint8_t*) &signs_packed_32;
+    const int ls0 = bq2->scales[iqs / 2] & 0x0F;
+    const int ls1 = bq2->scales[iqs / 2] >> 4;
+    int gw[8], mw[8];
+#pragma unroll
+    for (int l0 = 0; l0 < 8; l0 += 2) {
+        const int* grid_pos = (const int*) (grid + (qs[l0 / 2] | ((qh << (8 - l0)) & 0x300)));
+        const int m0 = nib_mask(signs_packed_8[l0 / 2]), m1 = nib_mask(signs_packed_8[l0 / 2] >> 4);
+        gw[l0] = (grid_pos[0] ^ m0) + (m0 & 0x01010101); gw[l0 + 1] = (grid_pos[1] ^ m1) + (m1 & 0x01010101); (void) mw;
+    }
+    const float dw = __half2float(bq2->d);
+#pragma unroll
+    for (int j = 0; j < NT; ++j) {
+        const block_q8_1* bq8_1 = x0 + (size_t) j * xb;
+        int sumi0 = 0, sumi1 = 0;
+#pragma unroll
+        for (int l0 = 0; l0 < 8; l0 += 2) {
+            const int u0 = get_int_b4(bq8_1[iqs / 2].qs, l0 + 0);
+            const int u1 = get_int_b4(bq8_1[iqs / 2].qs, l0 + 1);
+            int& acc = l0 < 4 ? sumi0 : sumi1;
+            acc = ggml_cuda_dp4a(gw[l0], u0, acc);
+            acc = ggml_cuda_dp4a(gw[l0 + 1], u1, acc);
+        }
+        const int sumi = (sumi0 * ls0 + sumi1 * ls1 + (sumi0 + sumi1) / 2) / 4;
+        const float d = dw * __low2float(bq8_1[iqs / 2].ds);
+        r[j] = d * sumi;
+    }
+}
+template<int TG, bool GN = false>
 __global__ void __launch_bounds__(256) native_gu_fused_kernel(const unsigned long long* __restrict__ grp_ptr,
                                                               const int32_t* __restrict__ grp_start,
                                                               const int32_t* __restrict__ n_groups,
@@ -4907,6 +4945,13 @@ __global__ void __launch_bounds__(256) native_gu_fused_kernel(const unsigned lon
                 for (int j = 0; j < NTC; ++j) { s0[j] = 0.0f; s1[j] = 0.0f; }
                 for (int k = lane; k < nb * F::ipb; k += 32) {
                     const int kbx = k / F::ipb, iqs = F::step * (k % F::ipb);
+                    if constexpr (TG == 22 && GN && NTC >= 2) {
+                        float a[NTC], b[NTC];
+                        dotg22_n<NTC>(w0, sx + kbx * (F::qk / 32), xb, kbx, iqs, sgrid, a);
+                        dotg22_n<NTC>(w1, sx + kbx * (F::qk / 32), xb, kbx, iqs, sgrid, b);
+#pragma unroll
+                        for (int j = 0; j < NTC; ++j) { s0[j] += a[j]; s1[j] += b[j]; }
+                    } else {
 #pragma unroll
                     for (int j = 0; j < NTC; ++j) {
                         const block_q8_1* xk = sx + (size_t) j * xb + kbx * (F::qk / 32);
@@ -4914,6 +4959,7 @@ __global__ void __launch_bounds__(256) native_gu_fused_kernel(const unsigned lon
                         const float b = DotG<TG, 1>::f(w1, xk, kbx, iqs, sgrid);
                         s0[j] += a;
                         s1[j] += b;
+                    }
                     }
                 }
 #pragma unroll
@@ -5145,11 +5191,20 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
 #if STRATA_EXP_LAYOUTS
 #if defined(STRATA_HIP_GFX906)
     const int em0 = exp_mode();
+    const int em0_down = em0;
 #else
     // CUDA: the AMD layouts launch a block row per possible group, so a call that strides (a verify window's PCIe
     // call, grid_groups 1..cap) keeps the CUDA layout: V100, 0 groups 11.3 vs 6.5 us, 1 group of 2 29.6 vs 21.3
-    const int em0 = (grid_groups > 0 && grid_groups < cap_groups) ? 0 : exp_mode();
+    const int em0_base = (grid_groups > 0 && grid_groups < cap_groups) ? 0 : exp_mode();
 #endif
+    // rdna3-moe-tuning STRATA_EXP_AUTO (gfx1100, native_expert_bench on the IQ3_S pack's rows, 24 groups): where the mode
+    // is 0, Q2_0 down takes mode 8's LDS kernel (-15% at 1 entry a group, even at 2-3) and IQ2_S gate/up mode 9's fused
+    // gate/up + SwiGLU + q8_1 (-17% / -12% at 1 / 2 entries a group, +10% at 3); IQ3_XXS / IQ4_XS gate/up and IQ4_NL down
+    // keep mode 0.  =2: IQ3_XXS gate/up fused too; =3: the gate/up part only; =4: the down part only.  Bitwise mode 0.
+    static const int exp_auto = [] { const char* v = std::getenv("STRATA_EXP_AUTO"); return v ? std::atoi(v) : 0; }();
+    const bool auto_on = exp_auto > 0 && em0_base == 0 && !(grid_groups > 0 && grid_groups < cap_groups);   // not the strided PCIe call
+    const int em0 = auto_on && exp_auto != 4 && (L.gu_type == 22 || (exp_auto == 2 && L.gu_type == 18)) ? 9 : em0_base;
+    const int em0_down = auto_on && exp_auto != 3 && L.d_type == 42 ? 8 : em0_base;
 #endif
 #if STRATA_EXP_LAYOUTS
     // [claude] 9: mode 8's fused gate/up + SwiGLU + q8_1 with the default down kernel
@@ -5163,7 +5218,13 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
             case 18: native_gu_fused_kernel<18><<<gl, 256, sh, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, hq); break;
             case 21: native_gu_fused_kernel<21><<<gl, 256, sh, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, hq); break;
             case 23: native_gu_fused_kernel<23><<<gl, 256, sh, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, hq); break;
-            default: native_gu_fused_kernel<22><<<gl, 256, sh, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, hq); break;
+            default: {
+                // rdna3-moe-tuning STRATA_GU_N (=0 off): IQ2_S weight words decoded once per window row set
+                static const bool gn = [] { const char* v = std::getenv("STRATA_GU_N"); return v == nullptr || v[0] != '0'; }();
+                if (gn) native_gu_fused_kernel<22, true><<<gl, 256, sh, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, hq);
+                else native_gu_fused_kernel<22><<<gl, 256, sh, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, hq);
+                break;
+            }
         }
         check("native_expert_grouped/gu fused");
     }
@@ -5257,11 +5318,19 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
     const int tq_ch = tq_sub8 ? tq_row_chunks() : 1;   // the staged trellis down kernel takes this many 32-row chunks a block
     const dim3 gd((unsigned) (((L.n_embd + d_rows - 1) / d_rows + tq_ch - 1) / tq_ch), (unsigned) gy);
 #if STRATA_EXP_LAYOUTS
-    const int em0d = sm75_down_em(em0, cap_groups);
+    const int em0d = sm75_down_em(em0_down, cap_groups);
     int dev_d = 0;
     cudaGetDevice(&dev_d);
     // gfx1151: the LDS down kernel is slower than the CUDA layout for IQ4_NL (86 vs 63 us, 24 groups) and faster for Q2_0 (-18%)
     const bool lds_down_ok = L.d_type == 42 || (L.d_type == 20 && !gfx1151_exp8(dev_d));
+    // rdna3-moe-tuning STRATA_EXP_AUTO: Q2_0 down takes EXPDEC's staged down kernel at 2 rows a lane, auto rows a block
+    // (native_expert_bench, layer 12, bitwise mode 0 / 8): 24 groups T 1-3 27.3 / 33.4 / 36.9 us vs mode 8's 30.4 / 39.4 /
+    // 45.9, 48 groups 49.5 / 56.5 / 66.2 vs 56.4 / 71.4 / 87.8.  =5: the mode 8 LDS down as before.
+    if (auto_on && exp_auto != 3 && exp_auto != 5 && L.d_type == 42 && L.n_ff == 32 * ED_HB && L.n_embd % 128 == 0) {
+        expdec_down_r<42, 2>(gy, cap_groups, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+        check("native_expert_grouped/down");
+        return;
+    }
     if ((em0d == 7 || em0d == 8) && lds_down_ok) {
         const dim3 gl((unsigned) ((L.n_embd + LDS_RB - 1) / LDS_RB), (unsigned) cap_groups);
         const size_t sh = (size_t) LDS_NT * (size_t) (L.n_ff / 32) * sizeof(block_q8_1);

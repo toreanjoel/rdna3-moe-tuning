@@ -31,4 +31,11 @@ void native_router_topk(const float* logits, int32_t* ids, float* weights, int n
 /// `stats` is nullptr or 4 device uint64 counters: tail entries seen, swaps, non-resident before, non-resident after.
 void native_route_resident(const float* logits, int32_t* ids, float* weights, const int32_t* res_layer, int n_tok, float margin,
                            int rank_lo, int rank_hi, unsigned long long* stats, void* stream);
+/// rdna3-moe-tuning STRATA_ROUTE_FUSE (default on, =0 off): the router GEMV (+ the shared gate's aux row, 1 x n_in into y_aux) and
+/// native_router_top10_publish_res in one launch (512 experts x top-10, 2..8 tokens); false: not taken, nothing launched
+bool router_fuse_enabled();
+bool native_router_gemv_publish_res(const float* x, int64_t ldx, const uint16_t* w, float* logits, int64_t n_in, int n_tok,
+                                    const uint16_t* w_aux, float* y_aux, int32_t* ids, float* weights, const float* xm,
+                                    const int32_t* d_res, int n_expert, int64_t n, float* x_out, int32_t* ids_out,
+                                    uint32_t* seq, void* stream);
 }

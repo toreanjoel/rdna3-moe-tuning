@@ -56,7 +56,7 @@ def encoder(cfg):
 
 
 def payload(model, text, n):
-    return {"model": model, "messages": [{"role": "user", "content": text}], "max_tokens": n, "temperature": 0,
+    return {"model": model, "messages": [{"role": "user", "content": text}], "max_tokens": n, "temperature": float(os.environ.get("BENCH_TEMP", "0")),
             "seed": 42, "cache_prompt": False, "chat_template_kwargs": {"enable_thinking": False}, "stream": True,
             "stream_options": {"include_usage": True}}
 
@@ -127,7 +127,7 @@ def main():
     ap.add_argument("--load-timeout", type=int, default=1800)
     a = ap.parse_args()
     lengths = [int(x) for x in a.lengths.split(",")] if a.lengths else LENGTHS
-    cfg = rdna3_run.config(a.setup, a.data, a.gpus, vision=True)
+    cfg = rdna3_run.config(a.setup, a.data, a.gpus, vision=False)
     out = Path(a.out).resolve() / a.setup
     out.mkdir(parents=True, exist_ok=True)
     (out / "config.json").write_text(json.dumps(cfg, indent=1) + "\n")
@@ -141,7 +141,7 @@ def main():
     service = encoder(cfg)
     prompts = {(n, r): exact_prompt(service, cfg["model_name"], n, r) for n in lengths for r in range(a.repeats)}
     argv = [sys.executable, str(ROOT / "rdna3" / "run.py"), a.setup, "--data", a.data, "--port", str(a.port),
-            "--log", str(out / "engine.log")] + (["--gpus", a.gpus] if a.gpus else [])
+            "--log", str(out / "engine.log"), "--no-vision"] + (["--gpus", a.gpus] if a.gpus else [])
     started = time.monotonic()
     with (out / "server.log").open("w") as log:
         proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)

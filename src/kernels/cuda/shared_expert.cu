@@ -227,8 +227,11 @@ void shared_expert_multi(int n_tok, const float* x, const uint16_t* x_bf16, cons
     }
     // S26 STRATA_LFUSE (gate_deferred): gate and up in one launch where the pair applies (bitwise the two calls)
     // STRATA_RDNA_PAIR: gate and up in one RDNA GEMV launch when they share a format the RDNA kernels take (bitwise)
-    const bool rpair = nw.gate_type == nw.up_type &&
-        rdna_mmvq_pair(nw.gate_type, nw.gate_data, nw.up_data, x_q8_1, gate, up, (int) n_embd, (int) n_ff, (int) n_ff, n_tok, stream);
+    // rdna3-moe-tuning STRATA_RDNA_MIX: gate and up in one launch when their formats differ (most layers of the IQ3_S pack)
+    const bool rpair = (nw.gate_type == nw.up_type &&
+        rdna_mmvq_pair(nw.gate_type, nw.gate_data, nw.up_data, x_q8_1, gate, up, (int) n_embd, (int) n_ff, (int) n_ff, n_tok, stream)) ||
+        (nw.gate_type != nw.up_type &&
+         rdna_mmvq_mix(nw.gate_type, nw.gate_data, gate, (int) n_ff, nw.up_type, nw.up_data, up, (int) n_ff, x_q8_1, (int) n_embd, n_tok, stream));
     if (!rpair && !(pair && nw.gate_type == nw.up_type &&
           native_mmvq_pair(nw.gate_type, nw.gate_data, nw.up_data, x_q8_1, gate, up, (int) n_embd, (int) n_ff, n_tok, stream))) {
         native_mmvq(nw.gate_type, nw.gate_data, x_q8_1, gate, (int) n_embd, (int) n_ff, n_tok, stream);

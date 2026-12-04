@@ -15,8 +15,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SETUPS = [f"{q}-{g}gpu" for q in ("iq3", "iq4", "q4") for g in (1, 2)]
-PACKS = {"iq3": ("iq3_s", "IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf"),   # setup.py's folder names
+SETUPS = sorted(p.stem for p in (Path(__file__).resolve().parent / "configs").glob("*.json"))
+PACKS = {"iq3xxs": ("iq3_xxs", "IQ3_XXS/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf"),
+         "iq3": ("iq3_s", "IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf"),   # setup.py's folder names
          "iq4": ("unsloth-ud-iq4_xs", "unsloth-UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00003.gguf"),
          "q4": ("unsloth-ud-q4_k_xl", "unsloth-UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf")}
 
@@ -38,6 +39,20 @@ def config(setup, data, gpus=None, vision=True):
     data = Path(data).resolve()
     cfg = json.loads((ROOT / "rdna3" / "configs" / f"{setup}.json").read_text())
     cfg = fill(cfg, {"@STRATA@": str(ROOT), "@DATA@": str(data)})
+    # local patch (strata-rdna3.sh): STRATA_X_ENV="K=V ..." sets env; STRATA_X_ARGS="--flag v --switch" sets args
+    import shlex
+    for kv in shlex.split(os.environ.get("STRATA_X_ENV", "")):
+        k, _, v = kv.partition("="); cfg["env"][k] = v
+    xa = shlex.split(os.environ.get("STRATA_X_ARGS", "")); i = 0
+    while i < len(xa):
+        f = xa[i]; v = xa[i + 1] if i + 1 < len(xa) and not xa[i + 1].startswith("--") else None
+        if f in cfg["args"]:
+            j = cfg["args"].index(f)
+            if v is not None and j + 1 < len(cfg["args"]) and not cfg["args"][j + 1].startswith("--"): cfg["args"][j + 1] = v
+            elif v is not None: cfg["args"].insert(j + 1, v)
+        else:
+            cfg["args"] += [f] + ([v] if v is not None else [])
+        i += 2 if v is not None else 1
     count = int(setup.split("-")[1][0])
     cfg["gpu"] = [int(x) for x in gpus.split(",")] if gpus else list(range(count))
     if len(cfg["gpu"]) != count:

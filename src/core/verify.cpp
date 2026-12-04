@@ -1633,7 +1633,13 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                         strata::kernels::rdna_mmvq_pair(wqkv->native_type, wqkv->native_data, wg->native_data, xq_,
                                                         qkv + (size_t) tb * C, z_ + (size_t) tb * ZV, (int) N, (int) C,
                                                         (int) ZV, n, cs);
-                    if (!side_proj && !z_paired) mm(wqkv, qkv + (size_t) tb * C, (int) N, (int) C);   // with side_proj: above, first
+                    // rdna3-moe-tuning STRATA_RDNA_MIX: q/k/v and z in one launch when their formats differ (Q6_K + Q4_K here)
+                    const bool z_mixed = !z_paired && !mapped && !br && !side_proj && wqkv->native_type != wg->native_type &&
+                        !il_path(wqkv, (int) C) && !il_path(wg, (int) ZV) &&
+                        strata::kernels::rdna_mmvq_mix(wqkv->native_type, wqkv->native_data, qkv + (size_t) tb * C, (int) C,
+                                                       wg->native_type, wg->native_data, z_ + (size_t) tb * ZV, (int) ZV, xq_,
+                                                       (int) N, n, cs);
+                    if (!side_proj && !z_paired && !z_mixed) mm(wqkv, qkv + (size_t) tb * C, (int) N, (int) C);   // with side_proj: above, first
                     stamp(l, 2, grp);
                     if (batch_rec_) {   // contiguous rows may be proposals for the same slot
                         for (int t = tb; t < te;) {
@@ -1666,7 +1672,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                  (const float*) wsa->data, gate + (size_t) tb * HV, beta + (size_t) tb * HV, (int) N, (int) HV,
                                  n, cs);
                     stamp(l, 4, grp);
-                    if (!side_proj && !z_paired) mm(wg, z_ + (size_t) tb * ZV, (int) N, (int) ZV);
+                    if (!side_proj && !z_paired && !z_mixed) mm(wg, z_ + (size_t) tb * ZV, (int) N, (int) ZV);
                     stamp(l, 5, grp);
                     if (side_proj && cudaStreamWaitEvent(cs, pjoin_, 0) != cudaSuccess) {
                         err = "verify: the gate projection's branch could not join";
@@ -1794,7 +1800,16 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                     }
                     norm_rope_on(data, norm, rows, cols, pos, ns);
                 };
+                // rdna3-moe-tuning STRATA_QSA_IDX_PAIR=1 (opt-in): the indexer's key and query projections (both bf16, both over the
+                // mixer's input rows) in one launch, each output bitwise its own launch's; the query's norm + RoPE stay where they were
+                static const bool idx_pair_on = [] { const char* e = std::getenv("STRATA_QSA_IDX_PAIR"); return e != nullptr && e[0] == '1'; }();
+                bool idx_paired = false;
                 auto idx_key = [&](cudaStream_t ns) {
+                    if (qb && idx_pair_on && !qbr)
+                        idx_paired = strata::kernels::bf16_gemv_fp32_mmvf_multi_pair(
+                            mixed_ + tb * N, N, (const uint16_t*) wik->data, idx_raw + tb * ID, ID, N, ID, n,
+                            (const uint16_t*) wiq->data, qidx_ + tb * IQ * ID, IQ * ID, IQ * ID, ns);
+                    if (idx_paired) return;
                     if (qb) bf16_gemv_fp32_mmvf_multi(mixed_ + tb * N, N, (const uint16_t*) wik->data, idx_raw + tb * ID, ID, N, ID, n, ns);
                     else for (int t = tb; t < te; ++t)
                         bf16_gemv_fp32_mmvf(mixed_ + t * N, (const uint16_t*) wik->data, idx_raw + t * ID, (int) N, (int) ID, ns);
@@ -1826,8 +1841,9 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 };
                 auto idx_query = [&](cudaStream_t ns) {
                     if (qb) {
-                        bf16_gemv_fp32_mmvf_multi(mixed_ + tb * N, N, (const uint16_t*) wiq->data, qidx_ + tb * IQ * ID, IQ * ID,
-                                                  N, IQ * ID, n, ns);
+                        if (!idx_paired)
+                            bf16_gemv_fp32_mmvf_multi(mixed_ + tb * N, N, (const uint16_t*) wiq->data, qidx_ + tb * IQ * ID, IQ * ID,
+                                                      N, IQ * ID, n, ns);
                         norm_rope_s(qidx_ + tb * IQ * ID, wiqn, (int) (n * IQ), (int) ID, pos_i + tb * IQ, ns);
                     } else
                         for (int t = tb; t < te; ++t) {
@@ -1901,8 +1917,21 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 }
                 if (!sidem) idx_key(cs);
                 stamp(l, 7, grp);
-                mm(wk, kcur_ + tb * NKV * HD, (int) N, (int) (NKV * HD));
-                mm(wv, vcur_ + tb * NKV * HD, (int) N, (int) (NKV * HD));
+                // rdna3-moe-tuning STRATA_QSA_KV_PAIR=1 (opt-in): the key and the value projection (one format, the same
+                // q8_1 input) in one RDNA launch - bitwise the two calls (rdna_mmvq_pair, needs STRATA_RDNA_PAIR=1), one launch
+                // fewer a QSA layer
+                static const bool kv_pair_on = [] { const char* e = std::getenv("STRATA_QSA_KV_PAIR"); return e != nullptr && e[0] == '1'; }();
+                auto il_kv = [&](const WeightRef* w) {
+                    return g_mmvq_il() && strata::kernels::native_mmvq_il_supported(w->native_type, n, (int) (NKV * HD));
+                };
+                const bool kv_paired = kv_pair_on && wk->map_pitch <= 0 && wv->map_pitch <= 0 && wk->native_type == wv->native_type &&
+                    !il_kv(wk) && !il_kv(wv) &&
+                    strata::kernels::rdna_mmvq_pair(wk->native_type, wk->native_data, wv->native_data, xq_, kcur_ + tb * NKV * HD,
+                                                    vcur_ + tb * NKV * HD, (int) N, (int) (NKV * HD), (int) (NKV * HD), n, cs);
+                if (!kv_paired) {
+                    mm(wk, kcur_ + tb * NKV * HD, (int) N, (int) (NKV * HD));
+                    mm(wv, vcur_ + tb * NKV * HD, (int) N, (int) (NKV * HD));
+                }
                 if (qb) norm_rope(kcur_ + tb * NKV * HD, wkn, (int) (n * NKV), (int) HD, pos_k + tb * NKV);
                 else for (int t = tb; t < te; ++t) norm_rope(kcur_ + t * NKV * HD, wkn, (int) NKV, (int) HD, pos_ + t * NH);
                 if (st.kv_rot) {   // K and V rotated before they are stored (kv_q4.hpp)
@@ -2074,6 +2103,15 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 }
                 stamp(l, 13, grp);
                 if (st.kv_rot || st.kv_hybrid) fwht256_inplace_cuda(attn_ + tb * NH * HD, (int64_t) n * NH, cs);   // back: H^-1 = H
+                // rdna3-moe-tuning STRATA_QSA_GATE_Q8=1 (opt-in): the gate and the q8_1 quantization of its output in
+                // one launch (two elementwise kernels of one thread shape; bitwise the pair's q8_1 blocks, attn32_ is not written)
+                static const bool gate_q8_on = [] { const char* e = std::getenv("STRATA_QSA_GATE_Q8"); return e != nullptr && e[0] == '1'; }();
+                if (gate_q8_on && native_qsa_enabled() && HD % 32 == 0) {
+                    strata::kernels::native_qsa_gate_quantize_q8_1(attn_ + tb * NH * HD, qfull_ + tb * NH * 2 * HD, xq_,
+                                                                   (int) (n * NH), (int) HD, cs);
+                    il_ready = false;
+                    stamp(l, 14, grp);
+                } else {
                 if (qb) native_qsa_gate_apply(attn_ + tb * NH * HD, qfull_ + tb * NH * 2 * HD, attn32_ + tb * NH * HD,
                                               (int) (n * NH), (int) HD, cs);
                 else
@@ -2086,6 +2124,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 }
                 stamp(l, 14, grp);
                 quant_in(attn32_ + tb * NH * HD, (int) (NH * HD));
+                }
                 mm(wo, bo_ + tb * N, (int) (NH * HD), (int) N);
                 if (tp_) tp_xchg(bo_ + tb * N, (int64_t) n * N, 0);   // TP: the half-width partial sums added
             }
@@ -2131,6 +2170,18 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             ;
         const bool rpub = rpub_base && !always_publish_ && !tp_gpu_only_, rpub_all = rpub_base && always_publish_ && !tp_gpu_only_;
         if (dec_batch && n > 1 && w_router != nullptr && native_router_enabled() && NE == 512 && K == 10) {
+            // rdna3-moe-tuning STRATA_ROUTE_FUSE: the router GEMV, the shared gate row and the top-10 + publish in one launch
+            bool rfused = false;
+            if (w_sgi != nullptr && rpub && !rpub_all) {
+                try {
+                    rfused = strata::kernels::native_router_gemv_publish_res(
+                        mixed_ + tb * N, N, (const uint16_t*) w_router->data, logits_ + tb * NE, N, n, (const uint16_t*) w_sgi->data,
+                        sh_g_ + tb, ids_ + tb * K, w_ + tb * K, xm, hits_.d_res != nullptr ? (hits_.d_res + l * g.n_expert) : nullptr,
+                        (int) g.n_expert, (int64_t) n * N, m_x_ + tb * N, m_ids_ + tb * K, m_seq_, cs);
+                } catch (const std::exception& e) { err = "verify router (fused): " + std::string(e.what()); return false; }
+                if (rfused) sg_ready = true;
+            }
+            if (!rfused)
             try {
                 if (w_sgi != nullptr)
                     sg_ready = bf16_gemv_fp32_mmvf_multi_aux(mixed_ + tb * N, N, (const uint16_t*) w_router->data,

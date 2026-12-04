@@ -47,6 +47,11 @@ void native_quantize_q8_1(const float* x, void* x_q8_1, int n_in, int ncols,
 void native_swiglu_quantize_q8_1(const float* gate, const float* up, void* x_q8_1,
                                  int n_in, int ncols, void* stream);
 
+/// rdna3-moe-tuning STRATA_QSA_GATE_Q8: the QSA attention gate (native_qsa_gate_apply: attn * sigmoid of the gate half of the
+/// `rows` q|gate rows of 2 * head_dim) and native_quantize_q8_1 of its output in one launch; bitwise the pair's q8_1 blocks.
+void native_qsa_gate_quantize_q8_1(const float* attn, const float* q_full, void* x_q8_1, int rows, int head_dim,
+                                   void* stream);
+
 void native_q5_k_mmvq(const void* weights, const void* x_q8_1, float* y,
                       int n_in, int n_out, int ncols, void* stream);
 
@@ -146,6 +151,11 @@ bool rdna_q6k_mmvq2(const void* w, const void* xq, float* y, int n_in, int n_out
                     const void* w2, float* y2, int n_out2);
 bool rdna_kq_mmvq2(int type, const void* w, const void* xq, float* y, int n_in, int n_out, int ncols, void* stream,
                    const void* w2, float* y2, int n_out2);
+/// rdna3-moe-tuning STRATA_RDNA_MIX (default on, =0 off): two matrices of DIFFERENT RDNA formats (12/13/14/23) over one q8_1 input in one launch,
+/// rows of the second after the first's (n1 % 8 == 0), each row its own RDNA kernel's arithmetic; false: nothing launched
+bool rdna_mix_enabled();
+bool rdna_mmvq_mix(int t1, const void* w1, float* y1, int n1, int t2, const void* w2, float* y2, int n2, const void* xq,
+                   int n_in, int ncols, void* stream);
 /// STRATA_RDNA_PAIR=1: two matrices of one format reading the same q8_1 input in one launch (rows of the second after
 /// the first's), each row bitwise what its own native_mmvq call computes.  false: not applicable, nothing launched.
 bool rdna_mmvq_pair(int type, const void* w1, const void* w2, const void* xq, float* y1, float* y2, int n_in,

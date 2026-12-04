@@ -185,6 +185,26 @@ __global__ void native_swiglu_quantize_q8_1_kernel(const float* __restrict__ gat
     if (i % Q8K == 0) y[i / Q8K].ds = q8_1_ds(d, sum);
 }
 
+// rdna3-moe-tuning STRATA_QSA_GATE_Q8: native_qsa.cu's gate (attn * sigmoid of the gate half of the q|gate rows) and
+// native_quantize_q8_1_kernel in one launch - both are one thread an element in blocks of QUANT_THREADS, and the
+// expressions are theirs (the product rounded before the block sum, as when it was read back from memory): the same bits
+__launch_bounds__(QUANT_THREADS, 1)
+__global__ void native_qsa_gate_quantize_q8_1_kernel(const float* __restrict__ attn, const float* __restrict__ q_full,
+                                                     Q81Block* __restrict__ y, int n_total, int head_dim) {
+    const int i = int(blockIdx.x) * QUANT_THREADS + int(threadIdx.x);
+    if (i >= n_total) return; // n_total is a multiple of 32: only whole warps return.
+    const std::size_t head = std::size_t(i) / head_dim, channel = std::size_t(i) % head_dim;
+    const float raw = q_full[head * 2 * head_dim + head_dim + channel];
+    const float sigmoid = 1.0f / (1.0f + expf(-raw));
+    const float xi = __fmul_rn(attn[i], sigmoid);
+    const float amax = warp_max(fabsf(xi));
+    const float sum = warp_sum(xi);
+    const float d = q8_1_finite(amax / 127.0f);
+    const int8_t q = q8_1_quant(xi, d, amax);
+    y[i / Q8K].qs[i % Q8K] = q;
+    if (i % Q8K == 0) y[i / Q8K].ds = q8_1_ds(d, sum);
+}
+
 // Exact pinned vec_dot_q5_K_q8_1_impl_vmmq expression and integer dot order.
 __device__ __forceinline__ float q5_q8_dot_impl(
     const int* __restrict__ vl, const int* __restrict__ vh, const int* __restrict__ u,
@@ -2563,6 +2583,20 @@ void native_swiglu_quantize_q8_1(const float* gate, const float* up, void* x_q8_
     native_swiglu_quantize_q8_1_kernel<<<blocks, QUANT_THREADS, 0,
                                          static_cast<cudaStream_t>(stream)>>>(
         gate, up, static_cast<Q81Block*>(x_q8_1), n_total);
+    launch_check();
+}
+
+void native_qsa_gate_quantize_q8_1(const float* attn, const float* q_full, void* x_q8_1, int rows, int head_dim,
+                                   void* stream) {
+    validate_pointer(attn);
+    validate_pointer(q_full);
+    validate_pointer(x_q8_1);
+    validate_stream(stream);
+    if (rows <= 0 || head_dim <= 0 || head_dim % 32 != 0) throw std::invalid_argument("native QSA gate + q8_1: bad shape");
+    const int n_total = rows * head_dim;
+    const unsigned blocks = unsigned((std::size_t(n_total) + QUANT_THREADS - 1) / QUANT_THREADS);
+    native_qsa_gate_quantize_q8_1_kernel<<<blocks, QUANT_THREADS, 0, static_cast<cudaStream_t>(stream)>>>(
+        attn, q_full, static_cast<Q81Block*>(x_q8_1), n_total, head_dim);
     launch_check();
 }
 

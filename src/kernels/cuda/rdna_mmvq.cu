@@ -31,10 +31,10 @@ __device__ __forceinline__ uint32_t ld32u(const uint8_t* p) {   // gfx11: unalig
 }
 
 template <int NC, int UNR = (NC <= 2 ? 5 : NC <= 4 ? 3 : 2)>
-__global__ void __launch_bounds__(256) rdna_q6k_kernel(const uint8_t* __restrict__ w, const Q81* __restrict__ x,
-                                                       float* __restrict__ y, int n_in, int n_out, const uint8_t* __restrict__ w2, float* __restrict__ y2, int n_out2) {
+__device__ __forceinline__ void rdna_q6k_body(int row_in, const uint8_t* __restrict__ w, const Q81* __restrict__ x,
+                                              float* __restrict__ y, int n_in, int n_out, const uint8_t* __restrict__ w2, float* __restrict__ y2, int n_out2) {
     const int lane = threadIdx.x & 31;
-    int row = blockIdx.x * 8 + (threadIdx.x >> 5);
+    int row = row_in;
     if (w2 != nullptr && row >= n_out) {   // STRATA_RDNA_PAIR: rows past the first matrix are the second's
         row -= n_out; w = w2; y = y2; n_out = n_out2;
     }
@@ -77,6 +77,11 @@ __global__ void __launch_bounds__(256) rdna_q6k_kernel(const uint8_t* __restrict
         if (lane == 0) y[(size_t) c * n_out + row] = v;
     }
 }
+template <int NC, int UNR = (NC <= 2 ? 5 : NC <= 4 ? 3 : 2)>
+__global__ void __launch_bounds__(256) rdna_q6k_kernel(const uint8_t* __restrict__ w, const Q81* __restrict__ x,
+                                                       float* __restrict__ y, int n_in, int n_out, const uint8_t* __restrict__ w2, float* __restrict__ y2, int n_out2) {
+    rdna_q6k_body<NC, UNR>(blockIdx.x * 8 + (threadIdx.x >> 5), w, x, y, n_in, n_out, w2, y2, n_out2);
+}
 
 // ---- Q4_K / Q5_K / IQ4_XS: lane = (sub-block j = lane / 4, 8 weights l0 = 8 (lane % 4)); weights decoded once per
 // superblock; K-quants take the min term from the lane's own activation sum (dot with ones) - same products,
@@ -103,11 +108,11 @@ template <> struct KFmt<23> { static constexpr int B = 136; };
 template <> struct KFmt<21> { static constexpr int B = 110; };   // IQ3_S: d, qs[64], qh[8], signs[32], scales[4]
 
 template <int FMT, int NC, int UNR = (FMT == 21 ? 2 : (NC <= 2 ? 5 : NC <= 4 ? 3 : 2))>
-__global__ void __launch_bounds__(256) rdna_kq_kernel(const uint8_t* __restrict__ w, const Q81* __restrict__ x,
-                                                      float* __restrict__ y, int n_in, int n_out, const uint8_t* __restrict__ w2, float* __restrict__ y2, int n_out2) {
+__device__ __forceinline__ void rdna_kq_body(int row_in, const uint8_t* __restrict__ w, const Q81* __restrict__ x,
+                                             float* __restrict__ y, int n_in, int n_out, const uint8_t* __restrict__ w2, float* __restrict__ y2, int n_out2) {
     constexpr int BB_ = KFmt<FMT>::B;
     const int lane = threadIdx.x & 31;
-    int row = blockIdx.x * 8 + (threadIdx.x >> 5);
+    int row = row_in;
     // IQ3_S: the 512-entry grid staged in LDS (2 KB) before any early return
     __shared__ uint32_t s_grid[FMT == 21 ? 512 : 1];
     if constexpr (FMT == 21) {
@@ -191,10 +196,68 @@ __global__ void __launch_bounds__(256) rdna_kq_kernel(const uint8_t* __restrict_
         if (lane == 0) y[(size_t) c * n_out + row] = v;
     }
 }
+template <int FMT, int NC, int UNR = (FMT == 21 ? 2 : (NC <= 2 ? 5 : NC <= 4 ? 3 : 2))>
+__global__ void __launch_bounds__(256) rdna_kq_kernel(const uint8_t* __restrict__ w, const Q81* __restrict__ x,
+                                                      float* __restrict__ y, int n_in, int n_out, const uint8_t* __restrict__ w2, float* __restrict__ y2, int n_out2) {
+    rdna_kq_body<FMT, NC, UNR>(blockIdx.x * 8 + (threadIdx.x >> 5), w, x, y, n_in, n_out, w2, y2, n_out2);
+}
+// rdna3-moe-tuning STRATA_RDNA_MIX: two formats in one launch, each row exactly its own RDNA kernel's (the default unroll:
+// IQ4_XS 2 as kq_launch, the rest stock)
+template <int F, int NC>
+__device__ __forceinline__ void mix_row(int row, const uint8_t* w, const Q81* x, float* y, int n_in, int n_out) {
+    if constexpr (F == 14) rdna_q6k_body<NC>(row, w, x, y, n_in, n_out, nullptr, nullptr, 0);
+    else rdna_kq_body<F, NC, (F == 23 ? 2 : (NC <= 2 ? 5 : NC <= 4 ? 3 : 2))>(row, w, x, y, n_in, n_out, nullptr, nullptr, 0);
+}
+template <int F1, int F2, int NC>
+__global__ void __launch_bounds__(256) rdna_mix_kernel(const uint8_t* __restrict__ w1, float* __restrict__ y1, int n1,
+                                                       const uint8_t* __restrict__ w2, float* __restrict__ y2, int n2,
+                                                       const Q81* __restrict__ x, int n_in) {
+    const int row = blockIdx.x * 8 + (threadIdx.x >> 5);
+    if (row < n1) mix_row<F1, NC>(row, w1, x, y1, n_in, n1);
+    else mix_row<F2, NC>(row - n1, w2, x, y2, n_in, n2);
+}
+template <int F1, int F2>
+void mix_launch(const uint8_t* w1, float* y1, int n1, const uint8_t* w2, float* y2, int n2, const Q81* x, int n_in, int nc, cudaStream_t s) {
+    const unsigned blocks = (unsigned) (n1 / 8 + (n2 + 7) / 8);
+    switch (nc) {
+        case 1: rdna_mix_kernel<F1, F2, 1><<<blocks, 256, 0, s>>>(w1, y1, n1, w2, y2, n2, x, n_in); break;
+        case 2: rdna_mix_kernel<F1, F2, 2><<<blocks, 256, 0, s>>>(w1, y1, n1, w2, y2, n2, x, n_in); break;
+        case 3: rdna_mix_kernel<F1, F2, 3><<<blocks, 256, 0, s>>>(w1, y1, n1, w2, y2, n2, x, n_in); break;
+        case 4: rdna_mix_kernel<F1, F2, 4><<<blocks, 256, 0, s>>>(w1, y1, n1, w2, y2, n2, x, n_in); break;
+        default: rdna_mix_kernel<F1, F2, 5><<<blocks, 256, 0, s>>>(w1, y1, n1, w2, y2, n2, x, n_in); break;
+    }
+}
+template <int F1>
+bool mix_f2(int t2, const uint8_t* w1, float* y1, int n1, const uint8_t* w2, float* y2, int n2, const Q81* x, int n_in, int nc, cudaStream_t s) {
+    switch (t2) {
+        case 12: if constexpr (F1 != 12) { mix_launch<F1, 12>(w1, y1, n1, w2, y2, n2, x, n_in, nc, s); return true; } break;
+        case 13: if constexpr (F1 != 13) { mix_launch<F1, 13>(w1, y1, n1, w2, y2, n2, x, n_in, nc, s); return true; } break;
+        case 14: if constexpr (F1 != 14) { mix_launch<F1, 14>(w1, y1, n1, w2, y2, n2, x, n_in, nc, s); return true; } break;
+        case 23: if constexpr (F1 != 23) { mix_launch<F1, 23>(w1, y1, n1, w2, y2, n2, x, n_in, nc, s); return true; } break;
+        default: break;
+    }
+    return false;
+}
 template <int FMT>
 void kq_launch(const uint8_t* wb, const Q81* x, float* y, int n_in, int n_out, int ncols, cudaStream_t s,
                const uint8_t* w2 = nullptr, float* y2 = nullptr, int n_out2 = 0) {
     const unsigned blocks = (unsigned) ((n_out + 7) / 8 + (w2 ? (n_out2 + 7) / 8 : 0));
+    // rdna3-moe-tuning STRATA_RDNA_KQ_UNR=1-5|10|12 (Q4_K / Q5_K / IQ4_XS, 1-4 columns): superblocks unrolled per loop pass; the
+    // same per-lane arithmetic and reduction, so bitwise the default.  Default 2 for IQ4_XS: the stock unroll (5 at 1-2 columns,
+    // 3 at 3-4) falls off a cliff at 2 columns on gfx1100 (claude_bench, IQ4_XS 2560->12288: T1-4 24.7 / 56.7 / 29.4 / 33.1 us
+    // -> 23.8 / 25.5 / 28.8 / 33.3 at 2; 4 and 5 hit the same cliff at other widths).  =0: the stock unroll.
+    static const int unr_env = [] { const char* v = std::getenv("STRATA_RDNA_KQ_UNR"); return v ? std::atoi(v) : -1; }();
+    const int unr = unr_env >= 0 ? unr_env : (FMT == 23 ? 2 : 0);
+    if constexpr (FMT != 21) if (unr > 0 && ncols <= 4) {
+#define STRATA_KQU(U) switch (ncols) { \
+            case 1: rdna_kq_kernel<FMT, 1, U><<<blocks, 256, 0, s>>>(wb, x, y, n_in, n_out, w2, y2, n_out2); break; \
+            case 2: rdna_kq_kernel<FMT, 2, U><<<blocks, 256, 0, s>>>(wb, x, y, n_in, n_out, w2, y2, n_out2); break; \
+            case 3: rdna_kq_kernel<FMT, 3, U><<<blocks, 256, 0, s>>>(wb, x, y, n_in, n_out, w2, y2, n_out2); break; \
+            default: rdna_kq_kernel<FMT, 4, U><<<blocks, 256, 0, s>>>(wb, x, y, n_in, n_out, w2, y2, n_out2); break; }
+        if (unr >= 12) STRATA_KQU(12) else if (unr >= 10) STRATA_KQU(10) else if (unr == 5) STRATA_KQU(5) else if (unr == 4) STRATA_KQU(4) else if (unr == 3) STRATA_KQU(3) else if (unr == 2) STRATA_KQU(2) else STRATA_KQU(1)
+#undef STRATA_KQU
+        return;
+    }
     switch (ncols) {
         case 1: rdna_kq_kernel<FMT, 1><<<blocks, 256, 0, s>>>(wb, x, y, n_in, n_out, w2, y2, n_out2); break;
         case 2: rdna_kq_kernel<FMT, 2><<<blocks, 256, 0, s>>>(wb, x, y, n_in, n_out, w2, y2, n_out2); break;
@@ -208,6 +271,10 @@ void kq_launch(const uint8_t* wb, const Q81* x, float* y, int n_in, int n_out, i
 }
 }  // namespace
 
+static bool kq_min_on() {
+    static const bool on = [] { const char* v = std::getenv("STRATA_RDNA_KQ_MIN"); return v == nullptr || v[0] != '0'; }();
+    return on;
+}
 bool rdna_kq_mmvq(int type, const void* w, const void* xq, float* y, int n_in, int n_out, int ncols, void* stream) {
     return rdna_kq_mmvq2(type, w, xq, y, n_in, n_out, ncols, stream, nullptr, nullptr, 0);
 }
@@ -221,7 +288,11 @@ bool rdna_kq_mmvq2(int type, const void* w, const void* xq, float* y, int n_in, 
     cudaStream_t s = (cudaStream_t) stream;
     switch (type) {
         // Q4_K / Q5_K: measured slower than the native wave kernels on gfx1100 - not taken (kept for the bench)
-        case 12: if (ncols < 4 && std::getenv("STRATA_RDNA_KQ_ALL") == nullptr) return false;   // faster than the wave kernel from 4 columns
+        // rdna3-moe-tuning STRATA_RDNA_KQ_MIN (default on, =0 off): Q4_K from 3 columns, and from 2 on the 6144-wide rows
+        // (claude_bench on gfx1100, bitwise the wave kernel: z 2560->6144 T3 28.3 -> 25.4 us, out 6144->2560 T2 24.1 -> 19.4,
+        // T3 27.8 -> 21.1; z at T2 even, T1 the wave kernel wins)
+        case 12: if (ncols < 4 && std::getenv("STRATA_RDNA_KQ_ALL") == nullptr && !(kq_min_on() && (ncols >= 3 || (ncols == 2 && n_in >= 4096))))
+                     return false;
             kq_launch<12>(wb, x, y, n_in, n_out, ncols, s, w2, y2, n_out2); return true;
         case 13: if (ncols < 4 && std::getenv("STRATA_RDNA_KQ_ALL") == nullptr) return false;
             kq_launch<13>(wb, x, y, n_in, n_out, ncols, s, w2, y2, n_out2); return true;
@@ -261,5 +332,27 @@ bool rdna_q6k_mmvq2(const void* w, const void* xq, float* y, int n_in, int n_out
         default: rdna_q6k_kernel<8><<<blocks, 256, 0, s>>>(wb, x, y, n_in, n_out, w2, y2, n_out2); break;
     }
     return true;
+}
+
+// rdna3-moe-tuning STRATA_RDNA_MIX (default on, =0 off): see mix_row.  sweep24 (8K): verify -0.32 ms a window (18.53 -> 18.21);
+// quality25: top-1 100%, KL 0.00000, PPL 4.041 vs 4.040 (not bitwise vs the stock Q4_K / Q5_K wave kernels at 1-2 columns)
+bool rdna_mix_enabled() {
+    static const bool on = [] { const char* v = std::getenv("STRATA_RDNA_MIX"); return v == nullptr || v[0] != '0'; }();
+    return on;
+}
+bool rdna_mmvq_mix(int t1, const void* w1, float* y1, int n1, int t2, const void* w2, float* y2, int n2, const void* xq,
+                   int n_in, int ncols, void* stream) {
+    if (!rdna_mix_enabled() || t1 == t2 || n_in % QK != 0 || n1 % 8 != 0 || ncols < 1 || ncols > 5) return false;
+    const auto* a = static_cast<const uint8_t*>(w1);
+    const auto* b = static_cast<const uint8_t*>(w2);
+    const auto* x = static_cast<const Q81*>(xq);
+    cudaStream_t s = (cudaStream_t) stream;
+    switch (t1) {
+        case 12: return mix_f2<12>(t2, a, y1, n1, b, y2, n2, x, n_in, ncols, s);
+        case 13: return mix_f2<13>(t2, a, y1, n1, b, y2, n2, x, n_in, ncols, s);
+        case 14: return mix_f2<14>(t2, a, y1, n1, b, y2, n2, x, n_in, ncols, s);
+        case 23: return mix_f2<23>(t2, a, y1, n1, b, y2, n2, x, n_in, ncols, s);
+        default: return false;
+    }
 }
 }  // namespace strata::kernels
