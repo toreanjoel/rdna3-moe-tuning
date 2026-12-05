@@ -5,8 +5,8 @@
 # Env: FAST MTP HNORM DVOCAB CUMX CTX HOST PORT SETUP GPUS TUNE SCLK MCLK VO WATTS EPP BOOST, XENV/XARGS (engine overrides), NAME/REPEATS (bench)
 set -euo pipefail
 
-REPO=https://github.com/nicejunjie/Strata-rdna3
-PIN=${PIN:-6c2cd28b96c36b9acba87b4a54829ac5562d1a7c}   # main on 2026-11-20, measured 2026-11-21
+REPO=${REPO:-https://github.com/toreanjoel/rdna3-moe-tuning}   # the one project (engine + all local work); upstream: nicejunjie/Strata-rdna3
+PIN=${PIN:-}   # optional: a commit to check out after cloning (empty = the repository's main)
 R=${R:-$HOME/work/rdna3}                               # everything of the fork lives here
 SRC=${SRC:-$R/engine}                  # engine source, build, .venv
 D=${D:-$R/data}                        # models/ packs/ mtp/ for the fork
@@ -82,12 +82,11 @@ install() {
   [ -d /opt/rocm ] || { echo "ROCm not found in /opt/rocm: install ROCm 7.x first (amdgpu-install --usecase=rocm)"; exit 1; }
   groups | grep -qw render || echo "warning: $USER is not in the render group (sudo usermod -aG render,video $USER, then log in again)"
 
-  say "source at $PIN"
+  say "source: $REPO ${PIN:-main}"
   # a fresh clone starts at PIN; an existing checkout keeps its branch (main carries the local work: patches, Qwen4)
   if [ ! -d "$SRC/.git" ]; then
     git clone "$REPO" "$SRC"
-    git -C "$SRC" fetch --depth 1 origin "$PIN" 2>/dev/null || git -C "$SRC" fetch origin
-    git -C "$SRC" checkout -q "$PIN"
+    [ -n "$PIN" ] && git -C "$SRC" checkout -q "$PIN"
   else
     echo "keeping the existing checkout: $(git -C "$SRC" rev-parse --abbrev-ref HEAD) $(git -C "$SRC" rev-parse --short HEAD)"
   fi
