@@ -4,6 +4,7 @@
 #   rdna3/q4kseq.sh ["ENV=1 ..."] ["--extra args"]          (the GPU must be free)
 set -uo pipefail
 cd "$(dirname "$0")/.."
+../strata-rdna3.sh stop >/dev/null 2>&1 || true   # the GPU must be free (a server holds all of it)
 XE=${1:-}; XA=${2:-}
 O=../logs/q4kseq; rm -rf "$O"; mkdir -p "$O"
 CFG=${CFG:-rdna3/state/qwen4-1gpu-8080.json}

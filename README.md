@@ -198,7 +198,7 @@ launcher picks the right one.
 | Where the experts live | system RAM, the most used ones cached in VRAM | all 10,240 of them in VRAM |
 | Engine binary | `engine/strata` | `engine/strata-qwen4-35b` |
 | Setup name | `iq3-1gpu` (the default) | `qwen4-1gpu` |
-| Decode, English / code, 4K prompt | 138 / 158 tok/s | 174 / 193 tok/s |
+| Decode, English / code, 4K prompt | 138 / 158 tok/s | 180 / 208 tok/s |
 | Strongest at | hard coding, science (GPQA, FrontierCode) | agent tasks, speed, long context |
 
 **Commands.** The launcher is `~/work/rdna3/strata-rdna3.sh` (outside this repository). Only one model fits on the card
@@ -235,9 +235,10 @@ layers on the GPU; its own MTP drafter with `--spec-type draft-mtp`; `rdna3/llam
 |---|---|---|---|
 | llama.cpp v1.1.1 | 74 / 69 | 74 / 69 | 2,866 / 2,492 |
 | llama.cpp v1.1.1 + MTP | 97 / 90 | 113 / 99 | 2,703 / 2,307 |
-| **this engine** | **174 / 171** | **193 / 183** | **3,993 / 5,515** |
+| **this engine** | **180 / 179** | **208 / 192** | **4,146 / 5,527** |
 
-That is 1.8-1.9x llama.cpp's decode with MTP, and 2.4x its prefill at 32K. Decode barely slows from 4K to 32K.
+That is 1.8-2.0x llama.cpp's decode with MTP, and 2.4x its prefill at 32K; short prompts decode at ~225-230. Several
+chats at once (`--batch`) plateau at ~245 tok/s in total ([`LOG.md`](docs/rdna3-log/LOG.md)).
 
 <p align="center"><img src="docs/rdna3-log/img/compare-qwen4-35b-a3b.png" width="80%" alt="Qwen4-35B-A3B: llama.cpp against this engine"></p>
 

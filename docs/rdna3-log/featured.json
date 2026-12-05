@@ -4,7 +4,7 @@
   "llama.cpp v1.1.1",
   "llama.cpp v1.1.1 + MTP",
   "strata-rdna3 (port, untuned)",
-  "LFUSE: shared gate in router (5 reps)"
+  "+fn pairs + NORM_ROPE (5 reps)"
  ],
  "qwen3.8-flash-next": [
   "strata-rdna3 (prod)"

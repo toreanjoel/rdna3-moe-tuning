@@ -22,6 +22,16 @@ table come from `plot.py` (`img/`, `TABLE.md`). Run-to-run noise on this box: ab
 | + CUMX, Flash-Next row ms, 5 repeats | 177 / 173 | 190 / 183 | 5,517 | not adopted (+0.4% mean) |
 | **+ LFUSE: shared-expert gate in the window's router GEMV, sigmoid + scale in the combine** (verify.cpp; `STRATA_LFUSE=1`, every expert resident) | **181 / 175** | **201 / 192** | 5,530 | **adopted**: same tokens, 2 kernels a layer fewer (window 1,169 -> 1,046 kernels), +2.3..4.6% (5 reps) |
 | fused expert gate/up + SwiGLU + q8_1 (a new full-warp kernel for n_embd 2048: 8 warps x 4 columns / 32 warps x 1) | quick loop: +-0 / -1.5% | removed: the same tokens and one kernel a layer fewer (1,006 a window), but fewer, longer blocks than the unfused rows cost what the launch saved. Lesson: fusing pays for *tiny* kernels (all launch, like LFUSE's), not for two medium ones |
+| **+ Flash-Next pair switches** (`QSA_KV_PAIR QSA_GATE_Q8 QSA_IDX_PAIR RDNA_PAIR GR_TAIL`; exact) **+ fused per-head RMSNorm+RoPE** (`STRATA_NORM_ROPE=1`; rounding-level on AMD, quality top-1 92.73%, PPL 6.337 vs llama.cpp 6.342) | **180 / 179** | **208 / 192** | 5,527 | **adopted** (5 reps): full-attention layer 34 -> 28 kernels, window 972 kernels |
+| `STRATA_RDNA_KQ_ALL=1` (pair qkv + z at every window size) | quick loop -2.7% prose | rejected (not exact, slower) |
+| hyper-connection kernel occupancy hint `STRATA_GR_WPE` 4 / 16 (default 8) | +-0 | no effect |
+| concurrent chats, `--batch 4/8 --batch-mtp` or `--batch 8` (`rdna3/xconc.py`) | 1 chat 223, 2 chats 223 total, 4 chats 237-245 total, 8 chats 243-247 total | not a path past 300: a window holds ~8 rows either way, and a full 8-row window costs about what a single chat's MTP windows do |
+
+**Where this leaves single-chat decode (2026-12-05):** 180 / 179 English, 208 / 192 code on the 4K / 32K benchmark,
+~225-230 on short prompts (`xconc.py`, N=1). Batched requests plateau at ~245 tokens/s in total, so this engine's verify
+window - not the drafting - is the ceiling: ~9 ms fixed per window + ~1.3 ms per row. Past it needs the window itself
+cheaper: the hyper-connection read (2.3 ms a window, ~6x its data), the Q5_K GDN projections (~2x), and fewer dependent
+steps per layer.
 
 ### Where the rest of the time goes (2026-12-05, toward 500 tok/s)
 

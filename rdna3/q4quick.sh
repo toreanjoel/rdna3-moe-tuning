@@ -6,6 +6,7 @@
 # EXE=path overrides the engine binary (default engine/strata-qwen4-35b).
 set -uo pipefail
 cd "$(dirname "$0")/.."
+../strata-rdna3.sh stop >/dev/null 2>&1 || true   # the GPU must be free (a server holds all of it)
 NAME=${1:-run}; XE=${2:-}; XA=${3:-}
 O=../logs/q4quick; mkdir -p "$O"
 EXE=${EXE:-engine/strata-qwen4-35b}
