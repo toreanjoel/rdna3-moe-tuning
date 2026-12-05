@@ -21,6 +21,7 @@ table come from `plot.py` (`img/`, `TABLE.md`). Run-to-run noise on this box: ab
 | batched router, 5 repeats | 174 / 171 | 193 / 183 | 5,515 | **current** |
 | + CUMX, Flash-Next row ms, 5 repeats | 177 / 173 | 190 / 183 | 5,517 | not adopted (+0.4% mean) |
 | **+ LFUSE: shared-expert gate in the window's router GEMV, sigmoid + scale in the combine** (verify.cpp; `STRATA_LFUSE=1`, every expert resident) | **181 / 175** | **201 / 192** | 5,530 | **adopted**: same tokens, 2 kernels a layer fewer (window 1,169 -> 1,046 kernels), +2.3..4.6% (5 reps) |
+| fused expert gate/up + SwiGLU + q8_1 (a new full-warp kernel for n_embd 2048: 8 warps x 4 columns / 32 warps x 1) | quick loop: +-0 / -1.5% | removed: the same tokens and one kernel a layer fewer (1,006 a window), but fewer, longer blocks than the unfused rows cost what the launch saved. Lesson: fusing pays for *tiny* kernels (all launch, like LFUSE's), not for two medium ones |
 
 ### Where the rest of the time goes (2026-12-05, toward 500 tok/s)
 
