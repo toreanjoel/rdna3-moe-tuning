@@ -189,6 +189,23 @@ int main(int argc, char** argv) {
                     report(nr, timeit(reps, 200, [&](int r) { K::rdna_kq_mmvq(s.type, w[r], xq, y, s.nin, s.nout, T, st); }), (double) wb);
                     K::rdna_kq_set_rows(1);
                 }
+                // BENCH_KQV=1|11-15: 4 lanes a lane (STRATA_RDNA_KQ_V: 1 by format and width, 11-15 variant 1-5) against the
+                // default, bitwise and timed
+                const int kqv = std::getenv("BENCH_KQV") ? std::atoi(std::getenv("BENCH_KQV")) : 0;
+                if (kqv > 0) {
+                    auto run = [&](void* wp, float* yp) {
+                        if (s.type == 14) K::rdna_q6k_mmvq(wp, xq, yp, s.nin, s.nout, T, st); else K::rdna_kq_mmvq(s.type, wp, xq, yp, s.nin, s.nout, T, st);
+                    };
+                    K::rdna_kq_set_v(kqv);
+                    ck(cudaMemset(y1, 0xff, (size_t) T * s.nout * 4), "y1");
+                    run(w[0], y1);
+                    std::vector<float> c((size_t) T * s.nout);
+                    ck(cudaMemcpy(c.data(), y1, c.size() * 4, cudaMemcpyDeviceToHost), "c");
+                    const bool same = std::memcmp(b.data(), c.data(), c.size() * 4) == 0;
+                    char nr[96]; std::snprintf(nr, 96, "  V%d %s T%d (%s)", kqv, s.name, T, same ? "bitwise" : "DIFFERS");
+                    report(nr, timeit(reps, 200, [&](int r) { run(w[r], y); }), (double) wb);
+                    K::rdna_kq_set_v(0);
+                }
             }
             for (void* p : w) cudaFree(p);
         }

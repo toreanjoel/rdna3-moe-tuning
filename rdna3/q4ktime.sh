@@ -3,7 +3,8 @@
 # A rocprofv3 kernel trace of the CLI engine (code prompt, greedy) with every window forced to WIDTH rows
 # (STRATA_SPEC_T_CYCLE), then each kernel's time per round, its launches per round, and the idle time between kernels.
 #   rdna3/q4ktime.sh WIDTH ["ENV=1 ..."] ["--extra args"]        (stops a running server: the GPU must be free)
-# Env: EXE (default engine/strata-qwen4-35b), TOP (rows printed, default 40), ANALYZE_ONLY=1 (the last trace again). rocprofv3 adds ~1 us a kernel to the gaps.
+# Env: EXE (default engine/strata-qwen4-35b), TOP (rows printed, default 40), ANALYZE_ONLY=1 (the last trace again),
+#      FULL=1 (kernel names with their template arguments). rocprofv3 adds ~1 us a kernel to the gaps.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 W=${1:?width}; XE=${2:-}; XA=${3:-}
@@ -32,7 +33,7 @@ SP=$(( W > 6 ? W : 6 ))
   --max-context 8192 --tokens-file ../logs/q4quick/prompt-code.txt --max-new 256 > "$O/out.log" 2>&1
 DB="$O/run_results.db"; [ -s "$DB" ] || DB=$(find "$O" -name '*results.db' | head -1)
 [ -s "$DB" ] || { echo "no trace database in $O (see $O/out.log)"; exit 1; }
-python3 - "$DB" "$O/out.log" "${TOP:-40}" <<'PY'
+python3 - "$DB" "$O/out.log" "${TOP:-40}" "${FULL:-0}" <<'PY'
 import sqlite3, re, sys
 from collections import defaultdict
 c = sqlite3.connect(sys.argv[1])
@@ -48,7 +49,8 @@ ms = float(re.search(r"decode\s+\d+ tokens in ([0-9.]+) ms", log).group(1))
 rounds = int(re.search(r"speculation\s+(\d+) rounds", log).group(1))
 end = max(r[2] for r in rows)
 dec = [r for r in rows if r[1] >= end - ms * 1e6]
-nm = lambda n: re.sub(r"<.*", "<>", re.sub(r"^void |strata::(kernels::|prefill::|core::)?|\(anonymous namespace\)::", "", n).split("(")[0])
+full = sys.argv[4] == "1"   # FULL=1: keep the template arguments (which format / width each launch was)
+nm = lambda n: (lambda k: k if full else re.sub(r"<.*", "<>", k))(re.sub(r"^void |strata::(kernels::|prefill::|core::)?|\(anonymous namespace\)::", "", n).split("(")[0])
 tot, cnt = defaultdict(float), defaultdict(int)
 busy = 0.0
 for n, s, e in dec:
@@ -58,5 +60,5 @@ print(f"{rounds} rounds, {len(dec) / rounds:.0f} kernels a round; per round: GPU
       f"span {span / rounds / 1e3:.2f} ms, idle between kernels {(span - busy) / rounds / 1e3:.2f} ms")
 print(f"{'kernel':60s} {'us/round':>9s} {'launches':>9s} {'us each':>8s}")
 for k, v in sorted(tot.items(), key=lambda kv: -kv[1])[:int(sys.argv[3])]:
-    print(f"{k[:60]:60s} {v / rounds:9.1f} {cnt[k] / rounds:9.1f} {v / cnt[k]:8.2f}")
+    print(f"{k[:(110 if full else 60)]:{110 if full else 60}s} {v / rounds:9.1f} {cnt[k] / rounds:9.1f} {v / cnt[k]:8.2f}")
 PY

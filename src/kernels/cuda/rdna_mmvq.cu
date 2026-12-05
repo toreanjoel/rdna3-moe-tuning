@@ -110,6 +110,7 @@ template <> struct KFmt<12> { static constexpr int B = 144; };
 template <> struct KFmt<13> { static constexpr int B = 176; };
 template <> struct KFmt<23> { static constexpr int B = 136; };
 template <> struct KFmt<21> { static constexpr int B = 110; };   // IQ3_S: d, qs[64], qh[8], signs[32], scales[4]
+template <> struct KFmt<14> { static constexpr int B = BB; };   // Q6_K (rdna_kq_body_v4 only)
 
 template <int FMT, int NC, int UNR = (FMT == 21 ? 2 : (NC <= 2 ? 5 : NC <= 4 ? 3 : NC <= 7 ? 2 : STRATA_RDNA_U8))>
 __device__ __forceinline__ void rdna_kq_body(int row_in, const uint8_t* __restrict__ w, const Q81* __restrict__ x,
@@ -301,6 +302,173 @@ __global__ void __launch_bounds__(256) rdna_kq_kernel_r(const uint8_t* __restric
                                                         float* __restrict__ y2, int n_out2) {
     rdna_kq_body_r<FMT, NC, R>((blockIdx.x * 8 + (threadIdx.x >> 5)) * R, w, x, y, n_in, n_out, w2, y2, n_out2);
 }
+// rdna3-moe-tuning STRATA_RDNA_KQ_V=1: one lane does the work of 4 neighbouring lanes of rdna_kq_body / rdna_q6k_body
+// (the 4 quarters of a 32-block), so 8 lanes make a row and a wave 4 rows.  Each of the 4 is that kernel's lane: the same
+// decode, products and fmaf chain; the 4 accumulators meet as wsum32's first two steps do ((q0 + q1) + (q2 + q3)), and
+// its last three (xor 4, 8, 16) are xor 1, 2, 4 across the row's 8 lanes: bitwise.  What changes is the loads: a row's
+// superblock took ~26 vector loads at 6 columns (each lane its own 8 activation bytes, scale and weight words), here the
+// 4 quarters' bytes come as runs of 4 dwords (merged into wide loads) and each column's 32 bytes and scale once.
+__device__ __forceinline__ float dpp_x(float v, int c) {   // v + lane (lane ^ c), c = 1, 2, 4 (row_xmask)
+    switch (c) {
+        case 1: return v + STRATA_DPP6(v, 0x161);
+        case 2: return v + STRATA_DPP6(v, 0x162);
+        default: return v + STRATA_DPP6(v, 0x164);
+    }
+}
+template <int FMT, int NC, int UNR, int NSB = 0>
+__device__ __forceinline__ void rdna_kq_body_v4(int row, const uint8_t* __restrict__ w, const Q81* __restrict__ x,
+                                                float* __restrict__ y, int n_in, int n_out, const uint8_t* __restrict__ w2,
+                                                float* __restrict__ y2, int n_out2) {
+    static_assert(FMT == 12 || FMT == 13 || FMT == 23 || FMT == 14, "4 lanes a lane: the K-quants, IQ4_XS, Q6_K");
+    constexpr int BB_ = KFmt<FMT>::B;
+    const int g = threadIdx.x & 7;   // rdna_kq_body's lanes 4g..4g+3 (K-quants, IQ4_XS: 32-block j = g); Q6_K: n = g / 4, qd = g % 4
+    if (w2 != nullptr && row >= n_out) { row -= n_out; w = w2; y = y2; n_out = n_out2; }
+    if (row >= n_out) return;   // the row's 8 lanes together: the sums below stay inside them
+    const int nsb = NSB > 0 ? NSB : n_in / QK, xs = n_in / 32;   // NSB: the superblock count fixed (n_in 2048: 8) so the loads issue ahead
+    float acc[4][NC];
+#pragma unroll
+    for (int u = 0; u < 4; ++u)
+#pragma unroll
+        for (int c = 0; c < NC; ++c) acc[u][c] = 0.0f;
+    const uint8_t* wr = w + (size_t) row * nsb * BB_;
+#pragma unroll UNR
+    for (int sb = 0; sb < nsb; ++sb) {
+        const uint8_t* b = wr + (size_t) sb * BB_;
+        int w0[4], w1[4];
+        float f1[4], f2 = 0.0f;
+        int xb;   // the q8_1 block of these 32 weights inside the superblock
+        if constexpr (FMT == 14) {
+            const int n = g >> 2, qd = g & 3, hs = 2 * qd, ns = (qd >= 2) ? 4 : 0;
+            xb = n * 4 + qd;
+            const uint8_t* pl = b + n * 64 + (qd & 1) * 32;
+            const uint8_t* ph = b + 128 + n * 32;
+            const float d = __half2float(*reinterpret_cast<const __half*>(b + 208));
+#pragma unroll
+            for (int u = 0; u < 4; ++u) {
+                const uint32_t l0 = ld32u(pl + 8 * u), l1 = ld32u(pl + 8 * u + 4);
+                const uint32_t h0 = ld32u(ph + 8 * u), h1 = ld32u(ph + 8 * u + 4);
+                const uint32_t lo0 = (l0 >> ns) & 0x0f0f0f0fu, lo1 = (l1 >> ns) & 0x0f0f0f0fu;
+                const uint32_t hi0 = ((h0 >> hs) & 0x03030303u) << 4, hi1 = ((h1 >> hs) & 0x03030303u) << 4;
+                w0[u] = (int) ((((lo0 | hi0) | 0x80808080u) - 0x20202020u) ^ 0x80808080u);
+                w1[u] = (int) ((((lo1 | hi1) | 0x80808080u) - 0x20202020u) ^ 0x80808080u);
+                const int sc = (int) (int8_t) b[192 + n * 8 + (u >> 1) + 2 * qd];
+                f1[u] = d * (float) sc;
+            }
+        } else if constexpr (FMT == 23) {
+            const int j = g;
+            xb = j;
+            const uint8_t* pq = b + 8 + 16 * j;
+            const uint16_t sh = *reinterpret_cast<const uint16_t*>(b + 2);
+            const int ls = ((b[4 + j / 2] >> (4 * (j & 1))) & 0xf) | (((sh >> (2 * j)) & 3) << 4);
+            const float f = __half2float(*reinterpret_cast<const __half*>(b)) * (float) (ls - 32);
+#pragma unroll
+            for (int u = 0; u < 4; ++u) {
+                const int hl = u >= 2 ? 4 : 0;
+                const uint32_t q0 = ld32u(pq + 8 * (u & 1)), q1 = ld32u(pq + 8 * (u & 1) + 4);
+                w0[u] = (int) iq4_lut4((q0 >> hl) & 0x0f0f0f0fu);
+                w1[u] = (int) iq4_lut4((q1 >> hl) & 0x0f0f0f0fu);
+                f1[u] = f;
+            }
+        } else {
+            const int j = g;
+            xb = j;
+            const uint8_t* pq = b + (FMT == 12 ? 16 : 48) + (j >> 1) * 32;
+            const int ns = 4 * (j & 1);
+#pragma unroll
+            for (int u = 0; u < 4; ++u) {
+                uint32_t v0 = (ld32u(pq + 8 * u) >> ns) & 0x0f0f0f0fu, v1 = (ld32u(pq + 8 * u + 4) >> ns) & 0x0f0f0f0fu;
+                if constexpr (FMT == 13) {
+                    v0 |= ((ld32u(b + 16 + 8 * u) >> j) & 0x01010101u) << 4;
+                    v1 |= ((ld32u(b + 16 + 8 * u + 4) >> j) & 0x01010101u) << 4;
+                }
+                w0[u] = (int) v0; w1[u] = (int) v1;
+            }
+            const uint32_t s0 = ld32u(b + 4), s1 = ld32u(b + 8), s2 = ld32u(b + 12);
+            auto sb8 = [&](int k) -> int {
+                const uint32_t ww = k < 4 ? s0 : (k < 8 ? s1 : s2);
+                return (int) ((ww >> (8 * (k & 3))) & 0xffu);
+            };
+            int sc, m;
+            if (j < 4) { sc = sb8(j) & 63; m = sb8(j + 4) & 63; }
+            else { sc = (sb8(j + 4) & 0xF) | ((sb8(j - 4) >> 6) << 4); m = (sb8(j + 4) >> 4) | ((sb8(j) >> 6) << 4); }
+            const float2 dm = __half22float2(*reinterpret_cast<const half2*>(b));
+            const float f = dm.x * (float) sc;
+#pragma unroll
+            for (int u = 0; u < 4; ++u) f1[u] = f;
+            f2 = dm.y * (float) m;
+        }
+#pragma unroll
+        for (int c = 0; c < NC; ++c) {
+            const Q81* xb8 = x + (size_t) c * xs + sb * 8 + xb;
+            const int* q = reinterpret_cast<const int*>(xb8->qs);
+            const float d8 = __low2float(xb8->ds);
+#pragma unroll
+            for (int u = 0; u < 4; ++u) {
+                if constexpr (FMT == 14) {
+                    int s = __builtin_amdgcn_sudot4(true, w0[u], true, q[2 * u], 0, false);
+                    s = __builtin_amdgcn_sudot4(true, w1[u], true, q[2 * u + 1], s, false);
+                    acc[u][c] = fmaf(f1[u] * d8, (float) s, acc[u][c]);
+                } else if constexpr (FMT == 23) {
+                    const int s1 = dot2(w0[u], w1[u], q + 2 * u, 0);
+                    acc[u][c] = fmaf(d8 * f1[u], (float) s1, acc[u][c]);
+                } else {
+                    const int s1 = dot2(w0[u], w1[u], q + 2 * u, 0);
+                    const int s2 = dot2(0x01010101, 0x01010101, q + 2 * u, 0);
+                    acc[u][c] = fmaf(d8, f1[u] * (float) s1 - f2 * (float) s2, acc[u][c]);
+                }
+            }
+        }
+    }
+#pragma unroll
+    for (int c = 0; c < NC; ++c) {
+        float v = (acc[0][c] + acc[1][c]) + (acc[2][c] + acc[3][c]);
+        v = dpp_x(v, 1); v = dpp_x(v, 2); v = dpp_x(v, 4);
+        if (g == 0) y[(size_t) c * n_out + row] = v;
+    }
+}
+template <int FMT, int NC, int UNR, int NSB = 0>
+__global__ void __launch_bounds__(256) rdna_kq_kernel_v4(const uint8_t* __restrict__ w, const Q81* __restrict__ x,
+                                                         float* __restrict__ y, int n_in, int n_out, const uint8_t* __restrict__ w2,
+                                                         float* __restrict__ y2, int n_out2) {
+    rdna_kq_body_v4<FMT, NC, UNR, NSB>(blockIdx.x * 32 + (threadIdx.x >> 3), w, x, y, n_in, n_out, w2, y2, n_out2);
+}
+int g_kq_v = -1;   // rdna_kq_set_v (the bench); -1 = STRATA_RDNA_KQ_V (default off)
+int kq_v() {
+    static const int env = [] { const char* v = std::getenv("STRATA_RDNA_KQ_V"); return v ? std::atoi(v) : 0; }();
+    return g_kq_v >= 0 ? g_kq_v : env;
+}
+template <int FMT>
+bool kq_launch_v4(const uint8_t* wb, const Q81* x, float* y, int n_in, int n_out, int ncols, cudaStream_t s,
+                  const uint8_t* w2, float* y2, int n_out2) {
+    // 1: by format and width (claude_bench q4, gfx1100, us at 4 / 5 / 6 / 7 / 8 columns, bitwise): Q5_K qkv+z 2048 ->
+    // 12288 44.4 / 43.8 / 47.1 / 50.7 / 55.8 -> 28.5 / 29.5 / 32.8 / 35.9 / 39.6 (5); the Q6_K head 2048 -> 248,320 513 /
+    // 583 / 696 / 783 / 909 -> 492 (1 at 4) / - / 648 / 678 / 730 (5 from 6; at 1-3 and 5 the wave kernel is faster).
+    // 11-15: variant 1-5 everywhere (the bench)
+    const int e = kq_v();
+    if (e <= 0) return false;
+    int v = e > 10 ? e - 10 : 0;
+    if (e == 1) {
+        if (FMT == 14) v = ncols >= 6 ? 5 : (ncols == 4 ? 1 : 0);
+        else v = 5;
+        if (v == 5 && n_in != 2048) v = 2;
+        if (v == 0) return false;
+    }
+    const unsigned blocks = (unsigned) ((n_out + (w2 ? n_out2 : 0) + 31) / 32);
+#define STRATA_KQV(U, N) switch (ncols) { \
+        case 1: rdna_kq_kernel_v4<FMT, 1, U, N><<<blocks, 256, 0, s>>>(wb, x, y, n_in, n_out, w2, y2, n_out2); break; \
+        case 2: rdna_kq_kernel_v4<FMT, 2, U, N><<<blocks, 256, 0, s>>>(wb, x, y, n_in, n_out, w2, y2, n_out2); break; \
+        case 3: rdna_kq_kernel_v4<FMT, 3, U, N><<<blocks, 256, 0, s>>>(wb, x, y, n_in, n_out, w2, y2, n_out2); break; \
+        case 4: rdna_kq_kernel_v4<FMT, 4, U, N><<<blocks, 256, 0, s>>>(wb, x, y, n_in, n_out, w2, y2, n_out2); break; \
+        case 5: rdna_kq_kernel_v4<FMT, 5, U, N><<<blocks, 256, 0, s>>>(wb, x, y, n_in, n_out, w2, y2, n_out2); break; \
+        case 6: rdna_kq_kernel_v4<FMT, 6, U, N><<<blocks, 256, 0, s>>>(wb, x, y, n_in, n_out, w2, y2, n_out2); break; \
+        case 7: rdna_kq_kernel_v4<FMT, 7, U, N><<<blocks, 256, 0, s>>>(wb, x, y, n_in, n_out, w2, y2, n_out2); break; \
+        default: rdna_kq_kernel_v4<FMT, 8, U, N><<<blocks, 256, 0, s>>>(wb, x, y, n_in, n_out, w2, y2, n_out2); break; }
+    // 1 / 2: the superblock loop unrolled 1 / 2; n_in 2048 only: 3 / 4 / 5 the 8 superblocks unrolled 8 / 4 / 2
+    if (n_in == 2048 && v == 3) STRATA_KQV(8, 8) else if (n_in == 2048 && v == 4) STRATA_KQV(4, 8)
+    else if (n_in == 2048 && v == 5) STRATA_KQV(2, 8) else if (v == 2) STRATA_KQV(2, 0) else STRATA_KQV(1, 0)
+#undef STRATA_KQV
+    return true;
+}
 int g_kq_rows = -1;   // rdna_kq_set_rows (the bench); -1 = STRATA_RDNA_KQ_R
 int kq_rows() {
     static const int env = [] { const char* v = std::getenv("STRATA_RDNA_KQ_R"); return v ? std::atoi(v) : 1; }();
@@ -346,6 +514,7 @@ bool mix_f2(int t2, const uint8_t* w1, float* y1, int n1, const uint8_t* w2, flo
 template <int FMT>
 void kq_launch(const uint8_t* wb, const Q81* x, float* y, int n_in, int n_out, int ncols, cudaStream_t s,
                const uint8_t* w2 = nullptr, float* y2 = nullptr, int n_out2 = 0) {
+    if constexpr (FMT != 21) if (kq_launch_v4<FMT>(wb, x, y, n_in, n_out, ncols, s, w2, y2, n_out2)) return;   // STRATA_RDNA_KQ_V
     const unsigned blocks = (unsigned) ((n_out + 7) / 8 + (w2 ? (n_out2 + 7) / 8 : 0));
     // rdna3-moe-tuning STRATA_RDNA_KQ_UNR=1-5|10|12 (Q4_K / Q5_K / IQ4_XS, 1-4 columns): superblocks unrolled per loop pass; the
     // same per-lane arithmetic and reduction, so bitwise the default.  Default 2 for IQ4_XS: the stock unroll (5 at 1-2 columns,
@@ -393,6 +562,7 @@ void kq_launch(const uint8_t* wb, const Q81* x, float* y, int n_in, int n_out, i
 }  // namespace
 
 void rdna_kq_set_rows(int r) { g_kq_rows = r; }
+void rdna_kq_set_v(int v) { g_kq_v = v; }
 static bool kq_min_on() {
     static const bool on = [] { const char* v = std::getenv("STRATA_RDNA_KQ_MIN"); return v == nullptr || v[0] != '0'; }();
     return on;
@@ -443,6 +613,7 @@ bool rdna_q6k_mmvq2(const void* w, const void* xq, float* y, int n_in, int n_out
     const auto* x = static_cast<const Q81*>(xq);
     const unsigned blocks = (unsigned) ((n_out + 7) / 8 + (w2 ? (n_out2 + 7) / 8 : 0));
     cudaStream_t s = (cudaStream_t) stream;
+    if (kq_launch_v4<14>(wb, x, y, n_in, n_out, ncols, s, w2, y2, n_out2)) return true;   // STRATA_RDNA_KQ_V
     switch (ncols) {
         case 1: rdna_q6k_kernel<1><<<blocks, 256, 0, s>>>(wb, x, y, n_in, n_out, w2, y2, n_out2); break;
         case 2: rdna_q6k_kernel<2><<<blocks, 256, 0, s>>>(wb, x, y, n_in, n_out, w2, y2, n_out2); break;

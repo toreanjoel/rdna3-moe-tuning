@@ -758,6 +758,10 @@ struct GrTrace {
     }
 };
 static GrTrace g_trace;
+static void gr_trace_alloc() {   // STRATA_GR_TRACE's sums
+    cudaMalloc(&g_trace.d, (200 + 168 * 8) * 8); cudaMemset(g_trace.d, 0, (200 + 168 * 8) * 8);
+    cudaMemcpyToSymbol(g_gr_tr, &g_trace.d, sizeof(void*));
+}
 template <int T>
 void launch(const RdnaGr& m, cudaStream_t st, unsigned long long* sb, int si) {
     static const int only = [] { const char* v = std::getenv("STRATA_GR_RDNA_ONLY"); return v ? std::atoi(v) : 0; }();   // bench: 1 down, 2 up
@@ -771,10 +775,7 @@ void launch(const RdnaGr& m, cudaStream_t st, unsigned long long* sb, int si) {
             if (inj_up && fused && m.bar != nullptr && sb == nullptr) {   // one launch (the profiler's stamps need two)
                 static const bool tail = [] { const char* v = std::getenv("STRATA_GR_TAIL"); return v && v[0] == '1'; }();
                 static const int trace = [] { const char* v = std::getenv("STRATA_GR_TRACE"); return v ? std::atoi(v) : 0; }();
-                if (trace && g_trace.d == nullptr) {
-                    cudaMalloc(&g_trace.d, (200 + 168 * 8) * 8); cudaMemset(g_trace.d, 0, (200 + 168 * 8) * 8);
-                    cudaMemcpyToSymbol(g_gr_tr, &g_trace.d, sizeof(void*));
-                }
+                if (trace && g_trace.d == nullptr) gr_trace_alloc();   // (rdna_r8_scratch_init does it at load: not legal in a capture)
                 const dim3 gb((LR / (2 * WV) + 1) * 2 * HC);
                 if (tail && trace) rdna_gr_fused_tail<T, true><<<gb, TH, 0, st>>>(m);
                 else if (tail) rdna_gr_fused_tail<T, false><<<gb, TH, 0, st>>>(m);
@@ -832,6 +833,7 @@ uint16_t* g_r8_scratch[64][2] = {};
 
 bool rdna_r8_scratch_init(long long elems) {
     if (std::getenv("STRATA_GR_INJ_CHECK")) (void) inj_rec();   // debug buffer: mapped at load, not during a capture
+    if (std::getenv("STRATA_GR_TRACE") && std::atoi(std::getenv("STRATA_GR_TRACE")) != 0 && g_trace.d == nullptr) gr_trace_alloc();   // likewise
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return false;
     if (g_gr_bar[dev] == nullptr) {   // STRATA_GR_FUSED's barrier words

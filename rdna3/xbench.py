@@ -19,6 +19,7 @@ charts from that file.
 """
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import statistics
@@ -152,14 +153,16 @@ def main():
                 pre, dec, acc, n_out, src = speeds(r, n_prompt)
                 ok = all(c in r["content"] for c in B.CODES)
                 rows.append((pre, dec, acc, ok, n_out, (r["usage"] or {}).get("prompt_tokens"), src))
-                print(f"  {kind:8} {n:>7} rep{rep}: prefill {pre or 0:8.1f} decode {dec or 0:7.1f} out {n_out} "
-                      f"prompt {(r['usage'] or {}).get('prompt_tokens')} codes {'ok' if ok else 'MISS'} ({src})", flush=True)
+                h = hashlib.md5((r["content"] or "").encode()).hexdigest()[:8]   # the same output on every run (temperature 0)?
+                print(f"  {kind:8} {n:>7} rep{rep}: prefill {pre or 0:8.1f} decode {dec or 0:7.1f} accept {acc or 0:.3f} out {n_out} "
+                      f"prompt {(r['usage'] or {}).get('prompt_tokens')} codes {'ok' if ok else 'MISS'} ({src}) output {h}", flush=True)
             med = lambda i: statistics.median([x[i] for x in rows if x[i] is not None]) if any(x[i] is not None for x in rows) else None
             cell = {"date": date, "commit": rev, "engine": a.engine, "label": a.label or a.engine, "model": a.model,
                     "quant": a.quant, "setup": a.setup, "kind": kind, "length": n, "repeats": a.repeats,
                     "prefill_tps": med(0), "decode_tps": med(1), "accept": med(2),
                     "retrieval": sum(x[3] for x in rows) / len(rows), "out_tokens": [x[4] for x in rows],
-                    "server_prompt_tokens": [x[5] for x in rows], "timing_source": rows[0][6], "note": a.note}
+                    "server_prompt_tokens": [x[5] for x in rows], "timing_source": rows[0][6], "note": a.note,
+                    "decode_runs": [x[1] for x in rows], "accept_runs": [x[2] for x in rows]}   # per prompt, for paired A/Bs
             print(f"{kind:8} {n:>7} {cell['prefill_tps'] or 0:9.1f} {cell['decode_tps'] or 0:8.1f} "
                   f"{(cell['accept'] or 0):7.2f} {cell['retrieval']:5.2f}", flush=True)
             if not a.no_record:

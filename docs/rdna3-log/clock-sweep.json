@@ -1,0 +1,11 @@
+{"date": "2026-12-05", "commit": "db966e7d", "model": "Qwen4-35B-A3B IQ4_XS", "test": "rdna3/q4quick.sh: CLI, DFlash2, 512 tokens of code and of prose, greedy",
+ "note": "power cap 294 W in every row (the root helper tools/strata-oc refuses more); power, clock and voltage are medians of 4 Hz samples while busy; every row gave the same tokens",
+ "rows": [
+  {"setting": "2,300 MHz, -50 mV (daily)", "sclk": 2300, "vo": -50, "clock": 2346, "watts": 215, "code": 299.7, "prose": 179.4},
+  {"setting": "2,600 MHz, -50 mV", "sclk": 2600, "vo": -50, "clock": null, "watts": 243, "code": 320.9, "prose": 191.5},
+  {"setting": "3,000 MHz, -50 mV", "sclk": 3000, "vo": -50, "clock": 2868, "watts": 293, "code": 334.2, "prose": 200.7},
+  {"setting": "3,200 MHz, -50 mV", "sclk": 3200, "vo": -50, "clock": 2845, "watts": 293, "code": 335.0, "prose": 200.9},
+  {"setting": "3,000 MHz, -80 mV", "sclk": 3000, "vo": -80, "clock": 2936, "watts": 293, "code": 337.1, "prose": 202.7},
+  {"setting": "3,200 MHz, -80 mV", "sclk": 3200, "vo": -80, "clock": 2945, "watts": 293, "code": 338.6, "prose": 203.0},
+  {"setting": "3,200 MHz, -100 mV", "sclk": 3200, "vo": -100, "clock": 2987, "watts": 293, "code": 340.5, "prose": 204.0}
+ ]}

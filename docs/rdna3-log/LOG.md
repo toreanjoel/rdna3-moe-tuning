@@ -251,3 +251,103 @@ columns 43.8 -> 40.7 us, at 8 55.4 -> 47.8) and `STRATA_EXP_MODE=9` (the fused I
 What is left in a 6-row round (12.15 ms of GPU time plus ~3.2 ms between ~890 kernels): hyper-connection reads 1.71 ms
 (80 launches), gate/up 1.52, Q5_K qkv/z 1.28, down 1.06, small GEMVs 0.96 (99 launches), the head 0.79, the drafter's
 GEMMs 0.83, the router 0.49.
+
+## Qwen4: GPU clock and undervolt at the 294 W cap, 2026-12-05
+
+The CLI quick test (`rdna3/q4quick.sh`, DFlash2, 512 tokens of code and of prose) at each clock setting, the power cap
+at 294 W throughout. Power, real clock and voltage are medians of 4 Hz samples while the GPU was busy. Every row gave
+the same tokens.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/clock-sweep-dark.png">
+  <img src="img/clock-sweep-light.png" alt="Qwen4 IQ4_XS decode by GPU clock setting at a 294 W cap">
+</picture>
+
+| setting | real clock | busy power | code tok/s | prose tok/s |
+|---|---|---|---|---|
+| 2,300 MHz, -50 mV (daily) | 2,346 MHz | 215 W | 299.7 | 179.4 |
+| 2,600 MHz, -50 mV | - | 243 W | 320.9 | 191.5 |
+| 3,000 MHz, -50 mV | 2,868 MHz | 293 W | 334.2 | 200.7 |
+| 3,200 MHz, -50 mV | 2,845 MHz | 293 W | 335.0 | 200.9 |
+| 3,000 MHz, -80 mV | 2,936 MHz | 293 W | 337.1 | 202.7 |
+| 3,200 MHz, -80 mV | 2,945 MHz | 293 W | 338.6 | 203.0 |
+| 3,200 MHz, -100 mV | 2,987 MHz | 293 W | **340.5** | **204.0** |
+
+- Decode follows the real core clock almost 1:1: +27% clock gave +13.6%, because about half of a round is small
+  kernels and the gaps between them.
+- From 3,000 MHz up the card sits at the 294 W cap, so a deeper undervolt buys clock: -100 mV runs 120 MHz faster
+  than -50 mV at the same power.
+- The root helper (`tools/strata-oc`) refuses a cap above 294 W and a clock above 3,200 MHz. Raising the cap toward
+  350 W needs the owner to change and reinstall that helper. Not tried here.
+- Not adopted as the daily tune: the 3,000 MHz `perf` mode has coil whine, and -100 mV was run for minutes, not
+  hours. The daily tune stays 2,300 / 1,400 MHz, -50 mV, 294 W; `perf` mode is the owner's choice.
+
+Data: [clock-sweep.json](clock-sweep.json); chart: `python clock.py`.
+
+
+## Qwen4: toward 500 tok/s, step 3: the Q5_K and Q6_K GEMVs, 2026-12-06
+
+The qkv / z matrices (Q5_K, 2048 -> 12288 as one pair) and the head (Q6_K, 2048 -> 248,320) gave each row a whole
+wave: 32 lanes, each with 8 weights of a superblock. At 6 columns that is ~26 vector loads per row and superblock, 18
+of them the same activation bytes again for every row. The ISA count put the kernel at its instruction issue limit,
+not at its bytes.
+
+`STRATA_RDNA_KQ_V=1`: one lane does the work of 4 neighbouring lanes (the 4 quarters of a 32-value block), so 8 lanes
+make a row and a wave 4 rows. Each of the 4 is the old lane, with the same decode, the same products and the same chain
+of adds. The 4 sums meet in the order the old wave sum used ((q0 + q1) + (q2 + q3)), then the last 3 steps run across
+the row's 8 lanes: the same result, bit for bit. The loads come as 16-byte runs, and each column's 32 activation
+bytes and scale are read once for the 4. For the 2048-wide inputs the superblock count is fixed at 8 and the loop is
+unrolled twice, so the next superblock's loads are in flight while this one is summed.
+
+claude_bench q4 (random weights, rotated past the 96 MB cache), us, bitwise the old kernel at every width:
+
+| columns | 4 | 5 | 6 | 7 | 8 |
+|---|---|---|---|---|---|
+| Q5_K qkv+z, old | 44.4 | 43.8 | 47.1 | 50.7 | 55.8 |
+| Q5_K qkv+z, 4 lanes a lane | **28.5** | **29.5** | **32.8** | **35.9** | **39.6** |
+| Q6_K head, old | 513 | 583 | 696 | 783 | 909 |
+| Q6_K head, 4 lanes a lane | **492** | (old) | **648** | **678** | **730** |
+
+The head keeps the old kernel at 1-3 and 5 columns, where it streams at ~1,000 GB/s and the new one does not.
+Tried and dropped: unrolling all 8 superblocks (register spills, 3x slower); unroll 4.
+
+Adopted for Qwen4 IQ4_XS: `STRATA_RDNA_KQ_V=1` in `rdna3/configs/qwen4-1gpu.json`. It is off elsewhere, and
+Flash-Next's teacher-forced log-probabilities stay byte-identical (4,995 positions, experts on the GPU and on the CPU).
+
+| measure | before | after |
+|---|---|---|
+| CLI quick test, code / prose (the same tokens) | 299.3 / 179.2 tok/s | **304.0 / 181.6** (+1.6% / +1.3%) |
+| in the engine at 6 rows: Q5_K qkv/z, us a launch | 44.4 | **34.7** |
+| in the engine at 6 rows: the head, us | 786 | **614** |
+| server, 5 repeats: English 4K / 32K | 204.9 / 199.0 | 204.2 / 202.5 |
+| server, 5 repeats: code 4K / 32K | 263.2 / 237.8 | 274.3 / 239.3 |
+
+"Before" in the server rows is the mean of the day's two baseline runs (English 4K: 203.3 and 206.5): the run-to-run
+noise is about the size of the gain. The CLI gives the same tokens every run, so its +1.5% is the clean number.
+
+### Why server runs of the same prompts give different text
+
+With DFlash2 the server always picks the verify window with the cost-aware rule (`spec_cost` in `generate.cpp`). It
+learns each window's cost in ms from the rounds it has timed. The verifier's numbers depend a little on the window
+size, so at temperature 0 the text can change when the window does. Any speed change, faster kernels included,
+changes the windows, and after the first request the text drifts. This is by design. The first request on a fresh
+server gave the same text with and without `KQ_V=1` (e3569c23 on five fresh servers), and the CLI gives the same
+tokens every time. So kernel A/B tests belong in the CLI; the 5-repeat server benchmark measures the whole system.
+
+### Not adopted
+
+- `STRATA_EXP_MODE=9` (the fused IQ4_XS gate/up): the first request on a fresh server gave different text on each of
+  four starts (28fe5547, b771b869, b2b88371, 46f8d2da), where the default and `KQ_V=1` always gave e3569c23.
+  Something in that path is not deterministic; open. In the engine it was also not faster at 6 rows (39.6 against
+  38.0 us).
+- Hyper-connection read, load order (`STRATA_GR_PRE`, removed): the down pass's activation loads before its weights,
+  the up pass's weights fetched at kernel start, and a block barrier that waits for LDS only (`__syncthreads` waits
+  for every global load in flight). Bitwise, no spills, but 21.7 against 21.3 us a launch. The kernel reads ~4 MB a
+  launch, close to the memory's rate already, and fetching the up weights early only made them compete with the down
+  weights. The rest of its 21 us is the chain of launch, grid barrier and fold.
+- `STRATA_RDNA_KQ_R=2` (2 rows a wave for the Q4_K / Q5_K / IQ4_XS GEMV at 4+ columns): ~1% in the CLI, not yet run
+  in the server.
+
+What is left in a 6-row round (11.90 ms of GPU time plus ~3.2 ms between 887 kernels, timed one kernel at a time):
+hyper-connection reads 1.65 ms (77 launches), gate/up 1.52, down 1.06, Q5_K qkv/z 1.00, Q8_0 GEMVs 1.14 (the shared
+expert and the rest, 105 launches), the head 0.59, the router 0.50, the GDN step 0.39, the drafter's GEMMs 0.65.

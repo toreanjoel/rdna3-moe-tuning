@@ -149,6 +149,7 @@ bool rdna_q6k_mmvq(const void* w, const void* xq, float* y, int n_in, int n_out,
 bool rdna_kq_mmvq(int type, const void* w, const void* xq, float* y, int n_in, int n_out, int ncols, void* stream);
 // rdna3-moe-tuning: rows per wave of the K-quant / IQ4_XS kernel at 4+ columns (1 = one row; -1 = STRATA_RDNA_KQ_R), for the bench
 void rdna_kq_set_rows(int r);
+void rdna_kq_set_v(int v);   // STRATA_RDNA_KQ_V (the bench): 4 lanes a lane, bitwise the default; 0 off, 1 by width, 11-15 a variant
 bool rdna_q6k_mmvq2(const void* w, const void* xq, float* y, int n_in, int n_out, int ncols, void* stream,
                     const void* w2, float* y2, int n_out2);
 bool rdna_kq_mmvq2(int type, const void* w, const void* xq, float* y, int n_in, int n_out, int ncols, void* stream,

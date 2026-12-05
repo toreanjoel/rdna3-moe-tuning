@@ -22,7 +22,7 @@
    "this engine, DFlash2 drafts (before the expert kernel fixes)"
   ],
   [
-   "IQ4 lookup + Q4_K down kernel",
+   "4-lane GEMVs (KQ_V=1, paired run)",
    "this engine, DFlash2 drafts (now)"
   ]
  ],
