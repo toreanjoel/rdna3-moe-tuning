@@ -90,3 +90,12 @@ of the router and hyper-connection weights (quality, QUALITY.md).
 ## Qwen3.8-Flash-Next (IQ3_S), production server, 2026-12-05
 
 English 138 / 124, code 158 / 152, prefill 1,904 / 3,594 (4K / 32K) - the baseline for future Flash-Next tunes.
+
+## Qwen4: DFlash2 drafter acceptance study, 2026-12-05 ([DFLASH.md](DFLASH.md))
+
+The DFlash2 drafter (5 layers, 7 drafts a pass, public weights) was replayed in numpy over 12 greedy answers from
+llama.cpp, using the five hidden-state taps dumped from those answers. Nothing in the engine changed. Tokens per round
+at 3 / 5 / 7 drafts: code 3.04-3.21 / 3.63-4.03 / 4.05-4.47, English 2.30 / 2.43-2.51 / 2.50-2.57. The MTP head today:
+code 2.47, prose 2.15. Measured verify cost: 9.9 ms at 5 rows, 14.8 ms at 8 rows (~1.6 ms a row). Projected decode with
+~1.2 ms of drafting: code ~275-315 tok/s (best at 5 drafts), English ~205 (best at 3 drafts).
+**Decision: worth building, with a window that adapts per round.** Code is +25-40%; English is ~+5%.

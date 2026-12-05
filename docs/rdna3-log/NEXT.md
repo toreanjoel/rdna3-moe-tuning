@@ -76,9 +76,15 @@ hyper-connection read 2 x 15 (~4.4), top-k + plan 11, expert gate/up 28 (~25), e
    could keep the bits and lose most of the FP64 work.
 5. **Small fusions, ~1% each:** SwiGLU into the expert down kernel's prologue, the combine into the next layer's
    hyper-connection staging, GDN conv + recurrence in one kernel, the draft step's separate hyper-connection reads.
-6. **A better draft:** acceptance is 0.70-0.79 with 2.43 tokens a round; retraining the MTP head on Qwen4's own answers
-   (`tools/mtp_pipeline.sh` / `mtp_train.py`, ported to the 2048 / 256-expert shape; needs the BF16 checkpoint) gave
-   Flash-Next +0.7% - only worth it if acceptance can move a lot more.
+6. **A better draft: DFlash2 (measured, [DFLASH.md](DFLASH.md)).** The public 5-layer DFlash2 drafter yields 3.0-4.5 tokens a
+   round on code, against 2.47 for the MTP head; on English it yields 2.3-2.6, against 2.15. With the measured verify
+   cost (~1.6 ms a window row), that projects to code ~275-315 tok/s and English ~205. Build it in HIP:
+   - the five taps captured in verify;
+   - the context K/V ring;
+   - the drafter's 5 layers with Q8_0 weights;
+   - the existing 65K draft head;
+   - a per-round window length chosen from the drafter's confidence.
+   It is days of work. Retraining the MTP head instead gave Flash-Next only +0.7%.
 7. **The structural step past ~250:** one persistent decode kernel per window (the GDN megakernel is the seed: it is
    exact and works on Qwen4 with Q8_0 GDN weights, but gained nothing alone - grid barriers cost about what launches do).
    Weeks of work; the only route I see toward 300.
