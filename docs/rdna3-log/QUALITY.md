@@ -34,3 +34,7 @@ The engine built from branch `qwen4-35b` (`STRATA_GEOMETRY=FLASH_NEXT`, the defa
 - teacher-forced, all 4,995 positions: the STRATA_LOGPOS files are **byte-identical** (target log-probability and the
   top 64, every position);
 - an 8,192-token prompt (the batched prompt path) and 64 greedy tokens: **identical output tokens**.
+
+Re-checked after the Qwen4 kernel work (commit 771f02f9: batched routing, LFUSE for 256x8, fused top-k + plan, the shared
+resident-plan body): Flash-Next's teacher-forced log-probabilities are still **byte-identical** to the pre-port binary
+(4,995 positions), and the 8,192-token prompt gives the same 64 tokens.
