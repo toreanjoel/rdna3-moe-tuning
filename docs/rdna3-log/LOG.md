@@ -36,6 +36,7 @@ table come from `plot.py` (`img/`, `TABLE.md`). Run-to-run noise on this box: ab
 | `STRATA_MTP_DRAFT_ALL=1` (+ `MULTICOPY`, `QFUSE`) with spec 3: every draft step in one launch | quick loop -2% / +-0 | not adopted: the per-step host round trips are not a large cost |
 | GPU-side n-gram lookup (not built) | the layer-1 wait with the RAM table is ~100 us a window (rocprofv3) | below 1%: deprioritized |
 | float 256 x 8 router (`native_router_topk`, Qwen3.6's) instead of the FP64-softmax top-k (~9-11 us a layer) | quick loop -1% / -3%, not exact | rejected (removed) |
+| expert kernel layouts `STRATA_EXP_AUTO=1`, `STRATA_EXP_MODE` 2 / 4 / 5 / 6 / 7 / 8 (quick loop, code: ref 226.5) | 226.3 / 218.4 / 219.9 / 217.3 / 212.3 / 223.4 / 227.0 | the default layout (mode 0) is already the fastest on Qwen4's IQ4_XS / Q4_K experts; 2 and 6 not even exact |
 | per-kernel durations of a GDN layer (~180 us): qkv Q5_K 22.1 us (data floor ~12), z 11.7 (~6), out Q8_0 13.0 (~9.3), hyper-connection read 2 x 15.3 (~4.4), top-k + plan 11.3, expert gate/up 28.2 (~25), expert down 24.4 (~13.5) | | taking every one to a realistic target saves ~1.6 ms a round (~+17%, ~245 code): 300 would need ~8 ms a round against ~10.8 |
 
 **Where this leaves single-chat decode (2026-12-05):** 190 / 184 English, 211 / 202 code on the 4K / 32K benchmark,
