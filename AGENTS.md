@@ -63,23 +63,10 @@ Terminal cannot run. Strata's MCP server ([docs/MCP_SERVER.md](docs/MCP_SERVER.m
 - Keep the docs' style: plain words, short sentences, written for non-technical users first. Give measured numbers
   with what they were measured on. Make no claim without a measurement.
 
-## Contributing a change or report
+## Changing this project
 
-The rules are in **[CONTRIBUTING.md](CONTRIBUTING.md)**. Read it before you open an issue or a pull request, and
-follow it whether a person or an agent writes the text. The short version:
-
-- Start every issue and pull request title with its area: `[Engine]`, `[GUI]`, `[TUI]`, `[Benchmark]`, `[Docs]` or
-  `[Other]`, for example `[Engine] fix …`. A check on GitHub fails a pull request whose title has no area.
-- Search the open and closed issues and pull requests first, and add to a thread that already covers your point.
-- Agree the scope in an issue before a large feature, a refactor or a change to a default.
-- One problem per pull request. Lead with the problem and the result, then the approach, then the validation
-  (passed, failed and not run, kept apart) and the limits.
-- A new feature is opt-in, and the default path stays byte-identical to the last release. Say how you checked.
-- Build every backend a file touches (CUDA, HIP, SYCL) before asking for review.
-- Change a default only where you measured it faster, and show the numbers with what they were measured on.
-- Never submit measurements, logs or reproduction steps you did not produce. Mark a finding from reading code as
-  unconfirmed static analysis.
-- A report from hardware the maintainers do not have is welcome. Follow
-  [docs/COMMUNITY_BENCHMARKS.md](docs/COMMUNITY_BENCHMARKS.md), compare against a same-day run of the build you are
-  testing, and say what you did not test.
-- Open test requests and the hardware that is wanted are listed in [docs/TEST_REQUESTS.md](docs/TEST_REQUESTS.md).
+- Every speed claim is measured: `REPEATS=5 rdna3/q4ab.sh` (or `rdna3/xbench.py`), recorded in
+  `docs/rdna3-log/results.jsonl` and written up in `docs/rdna3-log/LOG.md`. Adopt only what the 5-run benchmark confirms.
+- A change that alters outputs needs the llama.cpp quality check; a change to shared code needs the Flash-Next
+  byte-identity check. Both are described in [docs/rdna3-log/NEXT.md](docs/rdna3-log/NEXT.md).
+- Work goes on `main`; one project serves every model.
