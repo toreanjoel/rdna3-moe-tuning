@@ -1,14 +1,16 @@
 # Where things stand, how to run and test them, what to try next
 
-Branch `main` (local; the work of 2026-12-05, 16 commits on top of upstream 6c2cd28b). Measured on one RX 7900 XTX at the daily tune (2,300 / 1,400 MHz, -50 mV,
+Branch `main` of github.com/toreanjoel/rdna3-moe-tuning (one project for every model; upstream Strata parts this box does not use were removed on 2026-12-05). Measured on one RX 7900 XTX at the daily tune (2,300 / 1,400 MHz, -50 mV,
 294 W), 5 repeats, 256 output tokens, temperature 0 - see [LOG.md](LOG.md) for every step, [QUALITY.md](QUALITY.md) for
 the correctness checks, [TABLE.md](TABLE.md) and `img/` for every result.
 
-| tok/s | decode English 4K / 32K | decode code 4K / 32K | prompt 4K / 32K |
+| tok/s | decode English 4K / 32K | decode code 4K / 32K | prompt English 4K / 32K |
 |---|---|---|---|
 | Qwen3.8-Flash-Next IQ3_S (unchanged, byte-identical to before the port) | 138 / 124 | 158 / 152 | 1,904 / 3,594 |
 | Qwen4-35B-A3B UD-IQ4_XS, llama.cpp v1.1.1 + MTP | 97 / 90 | 113 / 99 | 2,703 / 2,307 |
-| **Qwen4-35B-A3B UD-IQ4_XS, this engine** | **190 / 184** | **211 / 202** | 4,001 / 5,320 |
+| **Qwen4-35B-A3B UD-IQ4_XS, this engine** | **190 / 184** | **211 / 202** | 4,001 / 5,164 |
+| Qwen4-35B-A3B UD-Q5_K_M, llama.cpp v1.1.1 + MTP (`--n-cpu-moe 8`) | 66 / 63 | 71 / 67 | 1,632 / 1,546 |
+| **Qwen4-35B-A3B UD-Q5_K_M, this engine** (8,320 of 10,240 experts in VRAM, [Q5_K_M.md](Q5_K_M.md)) | **155 / 144** | **167 / 162** | 3,604 / 4,877 |
 
 Short prompts decode at ~225-230 tok/s; several chats at once (`--batch`) reach ~245 tok/s in total.
 
@@ -55,24 +57,18 @@ an output-changing step needs the llama.cpp quality check; a change to shared co
 (teacher-forced log-probabilities byte-identical to `../logs/strata.pre-qwen4`, and the same tokens on an 8K prompt - the
 commands are in the session that made QUALITY.md: `quant_quality.py run` with the iq3-1gpu config and both binaries).
 
-## Queued: trim the repository to what this project uses (after the Q5_K_M benchmark)
+## Done 2026-12-05: the repository holds what this project uses
 
-The plan is one commit that removes upstream parts this project does not use: `apps/`, `sycl/`, `metal/`,
-`bench/results/`, `packaging/`, `docker/`, `Dockerfile`, `flake.*`, `*.bat`, `setup.py`, `integrations/`, probably
-`strata_cli/`, and the docs for other platforms.
+Removed (still in git history): `apps/`, `sycl/`, `metal/`, `packaging/`, `docker/`, `integrations/`, `Dockerfile`,
+`flake.*`, the `*.bat` files, Windows launchers in `bin/`, `bench/results/` (upstream's community results),
+`tests/desktop`, `tests/sycl`, and the docs for other platforms, the desktop app and the terminal app. Kept:
+`strata_cli/` and `strata_control/` (the server imports both), `setup.py` / `setup.sh` (the launcher's `install`).
+Checked: clean builds of both engines; Qwen4 `q4quick.sh` gives the same tokens as the reference; Flash-Next
+teacher-forced log-probabilities byte-identical before and after (4,995 positions); both models serve.
+On a `git merge upstream/main`, the removed files come back as modify/delete conflicts: keep them deleted.
 
-- Keep `strata_control/`: `serve/` imports it.
-- Before committing:
-  - grep for imports of every removed folder;
-  - clean builds of `engine/strata` and `engine/strata-qwen4-35b`;
-  - serve both models;
-  - `q4quick.sh` gives the same tokens.
-- With the trim, refresh the README and charts:
-  - one consistent chart style (palette, fonts, labelled axes, values on bars), redrawn by `docs/rdna3-log/plot.py`;
-  - clean tables (units in headers, the best value in bold, a measured date per table);
-  - the Q5_K_M and DFlash2 results next to the IQ4_XS ones.
-- History keeps every removed file. Future `git merge upstream/main` shows modify/delete conflicts on them: keep them
-  deleted.
+Charts: `plot.py` now groups runs by model AND quant (the Q5_K_M llama.cpp runs reuse the IQ4_XS labels, and the old
+compare chart had mixed them) and draws in the record style (`chartstyle.py`, light + dark).
 
 ## Next up: DFlash2 in the engine (step 2)
 

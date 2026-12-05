@@ -1,138 +1,116 @@
 #!/usr/bin/env python3
-"""Draw the running record's charts and table from results.jsonl (written by rdna3/xbench.py).
+"""Draw the running record's charts and table from results.jsonl (written by rdna3/xbench.py), in the record's style
+(chartstyle.py: this engine in blue, baselines in grey, a light and a dark PNG of each chart).
 
     .venv/bin/python docs/rdna3-log/plot.py          # -> docs/rdna3-log/img/*.png and docs/rdna3-log/TABLE.md
 
-Charts, per model:
-  compare-<model>.png   latest decode and prefill tok/s of every run label (engine/config), per length and kind
-  progress-<model>.png  decode tok/s of every run over time, one line per kind and length: are the tunes helping?
+Runs are grouped by model AND quant (a label such as "llama.cpp v1.1.1" is reused across quants). Per group:
+  compare-<model>-<quant>-{light,dark}.png   the featured runs (featured.json), decode and prompt tok/s per prompt
+  progress-<model>-<quant>-{light,dark}.png  decode tok/s of every English / code run in record order: are the tunes helping?
 """
 import json
-from collections import defaultdict
+import re
+import sys
 from pathlib import Path
-
-import matplotlib
-
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt   # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 IMG = HERE / "img"
-SURF, INK, INK2, MUTED, GRID, AXIS = "#fcfcfb", "#0b0b0b", "#52514e", "#898781", "#e1e0d9", "#c3c2b7"
-SERIES = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]   # fixed order
-plt.rcParams.update({
-    "figure.facecolor": SURF, "axes.facecolor": SURF, "savefig.facecolor": SURF,
-    "font.family": "DejaVu Sans", "font.size": 10, "text.color": INK,
-    "axes.edgecolor": AXIS, "axes.labelcolor": INK2, "xtick.color": MUTED, "ytick.color": INK2,
-    "axes.spines.top": False, "axes.spines.right": False, "axes.grid": True, "grid.color": GRID,
-    "grid.linewidth": 0.8, "axes.axisbelow": True, "axes.titlelocation": "left",
-    "axes.titlesize": 12, "axes.titleweight": "bold", "axes.titlepad": 10,
-})
+sys.path.insert(0, str(HERE))
+from chartstyle import THEMES, grouped_bars, plt   # noqa: E402
+
+KINDS = {"english": "English", "code": "Code"}
 
 
 def load():
-    rows = []
-    for line in (HERE / "results.jsonl").read_text().splitlines():
-        if line.strip():
-            rows.append(json.loads(line))
-    return rows
+    return [json.loads(l) for l in (HERE / "results.jsonl").read_text().splitlines() if l.strip()]
 
 
 def klen(n):
     return f"{n // 1024}K" if n % 1024 == 0 else str(n)
 
 
-def color_of(labels):
-    """Colour follows the label (first-seen order over the whole record), never its rank in one chart."""
-    return {lab: SERIES[i % len(SERIES)] for i, lab in enumerate(labels)}
+def qslug(q):
+    return re.sub(r"[^a-z0-9]+", "", q.lower().replace("ud-", ""))
 
 
-def compare(model, rows, colors):
+def is_llama(r):
+    return r["engine"].startswith("llama.cpp")
+
+
+def footnote(rows):
+    dates = sorted(r["date"][:10] for r in rows)
+    span = dates[0] if dates[0] == dates[-1] else f"{dates[0]} to {dates[-1]}"
+    return (f"RX 7900 XTX (gfx1100) · median of each run's repeats · 256 output tokens, temperature 0, thinking off · "
+            f"{span} · source: docs/rdna3-log/results.jsonl")
+
+
+def compare(model, quant, rows, featured):
+    """The featured runs side by side. featured: [[label, display name], ...]; this engine's runs are the heroes."""
     latest = {}
-    for r in rows:   # later lines win: the latest measurement of each (label, kind, length)
+    for r in rows:
         latest[(r["label"], r["kind"], r["length"])] = r
-    feat = json.loads((HERE / "featured.json").read_text()).get(model) if (HERE / "featured.json").is_file() else None
-    labels = [l for l in (feat or colors) if any(k[0] == l for k in latest)]
-    colors = {l: (engine_color(next(r for r in rows if r["label"] == l)) if len(labels) <= 2 else SERIES[i])
-              for i, l in enumerate(labels)}   # fixed order of the featured list, never cycled
-    cells = sorted({(k[1], k[2]) for k in latest}, key=lambda c: (c[0], c[1]))
-    fig, axes = plt.subplots(1, 2, figsize=(12, 0.5 * len(cells) * len(labels) + 2.2))
-    for ax, metric, title in ((axes[0], "decode_tps", "Decode, tok/s (higher is better)"),
-                              (axes[1], "prefill_tps", "Prefill, tok/s (higher is better)")):
-        y, ticks, ticklabels, vmax = 0.0, [], [], 1.0
-        for kind, n in cells:
-            group = [(l, latest.get((l, kind, n))) for l in labels]
-            top = y
-            for l, r in group:
-                v = (r or {}).get(metric) or 0
-                vmax = max(vmax, v)
-                ax.barh(y, v, height=0.8, color=colors[l], edgecolor=SURF, linewidth=2)
-                if r:
-                    ax.text(v, y, f" {v:,.0f}", va="center", fontsize=8.5, color=INK2)
-                y += 1
-            ticks.append((top + y - 1) / 2)
-            ticklabels.append(f"{kind}\n{klen(n)}")
-            y += 0.8
-        ax.set_yticks(ticks, ticklabels)
-        ax.invert_yaxis()
-        ax.set_xlim(0, vmax * 1.18)
-        ax.grid(axis="y", visible=False)
-        ax.tick_params(axis="y", length=0)
-        ax.set_title(title)
-    handles = [plt.Rectangle((0, 0), 1, 1, color=colors[l]) for l in labels]
-    fig.suptitle(f"{model}: llama.cpp against this engine (latest run of each)", x=0.01, ha="left", y=1.08,
-                 fontweight="bold")
-    fig.legend(handles, labels, loc="lower left", ncol=min(4, len(labels)), frameon=False,
-               bbox_to_anchor=(0.01, 0.98))
-    fig.text(0.01, -0.02, "RX 7900 XTX (gfx1100). Median of repeats; 256 output tokens, temperature 0, thinking off; "
-             "the three secret codes must be returned. Source: docs/rdna3-log/results.jsonl", color=MUTED, fontsize=8)
-    fig.tight_layout()
-    fig.savefig(IMG / f"compare-{model}.png", dpi=150, bbox_inches="tight")
-    plt.close(fig)
+    feat = [(l, n) for l, n in featured if any(k[0] == l for k in latest)]
+    if not feat:
+        return
+    cells = sorted({(k[1], k[2]) for k in latest if k[0] in dict(feat)}, key=lambda c: (c[0] != "english", c[1]))
+    groups = [f"{KINDS.get(k, k)}, {klen(n)} prompt" for k, n in cells]
+    panels = []
+    for metric, title in (("decode_tps", "Decode (writing the answer), tok/s"), ("prefill_tps", "Prompt processing, tok/s")):
+        panels.append((title, [(name, [(latest.get((l, k, n)) or {}).get(metric) for k, n in cells]) for l, name in feat]))
+    heroes = [name for l, name in feat if not is_llama(next(r for r in rows if r["label"] == l))]
+    grouped_bars(str(IMG / f"compare-{model}-{qslug(quant)}"), f"{model} {quant} on one RX 7900 XTX",
+                 "llama.cpp against this engine, same file, same card  ·  higher is better", footnote(rows),
+                 groups, panels, hero=heroes[::-1][:2], width=12)
 
 
-ENGINE_COLORS = {"llama.cpp": SERIES[1], "strata": SERIES[0]}   # colour follows the engine, not the run
-
-
-def engine_color(r):
-    return ENGINE_COLORS["llama.cpp"] if r["engine"].startswith("llama.cpp") else ENGINE_COLORS["strata"]
-
-
-def progress(model, rows, colors):
-    """Small multiples, one panel per (kind, length): every run of this model in order, as bars."""
-    runs = list(dict.fromkeys((r["date"], r["label"]) for r in rows))   # one x step per run, in record order
-    cells = sorted({(r["kind"], r["length"]) for r in rows if r.get("decode_tps")})
+def progress(model, quant, rows):
+    """Small multiples, one panel per (kind, length): every run of this model and quant in record order."""
+    rows = [r for r in rows if r["kind"] in KINDS]       # concurrent-chat runs (xconc) are in TABLE.md, not here
+    runs = list(dict.fromkeys((r["date"], r["label"]) for r in rows))
+    cells = sorted({(r["kind"], r["length"]) for r in rows if r.get("decode_tps")}, key=lambda c: (c[0] != "english", c[1]))
     if not runs or not cells:
         return
     by = {(r["date"], r["label"], r["kind"], r["length"]): r for r in rows}
-    fig, axes = plt.subplots(len(cells), 1, figsize=(max(9, 0.62 * len(runs) + 3), 2.3 * len(cells) + 1.6), sharex=True)
-    axes = [axes] if len(cells) == 1 else list(axes)
     vmax = max(r["decode_tps"] for r in rows if r.get("decode_tps"))
-    for ax, (kind, n) in zip(axes, cells):
-        for x, (d, lab) in enumerate(runs):
-            r = by.get((d, lab, kind, n))
-            if not r or not r.get("decode_tps"):
-                continue
-            v = r["decode_tps"]
-            ax.bar(x, v, width=0.72, color=engine_color(r), edgecolor=SURF, linewidth=2)
-            ax.text(x, v + vmax * 0.02, f"{v:.0f}", ha="center", va="bottom", fontsize=7.5, color=INK2)
-        ax.set_ylim(0, vmax * 1.2)
-        ax.set_ylabel("tok/s", fontsize=8)
-        ax.set_title(f"decode, {'English prose' if kind == 'english' else 'Python code'}, {klen(n)} prompt",
-                     fontsize=10, pad=4)
-        ax.grid(axis="x", visible=False)
-    axes[-1].set_xticks(range(len(runs)), [lab for _, lab in runs], rotation=40, ha="right", fontsize=7.5)
-    handles = [plt.Rectangle((0, 0), 1, 1, color=c) for c in ENGINE_COLORS.values()]
-    fig.legend(handles, ["llama.cpp", "Strata RDNA3 fork"], loc="upper right", ncol=2, frameon=False,
-               bbox_to_anchor=(0.99, 1.0))
-    fig.suptitle(f"{model}: every benchmark run, in order (higher is better)", x=0.01, ha="left", y=0.995,
-                 fontweight="bold")
-    fig.text(0.01, -0.01, "Median of the run's repeats; 256 output tokens, temperature 0, thinking off. Each bar is "
-             "one run of rdna3/xbench.py; decisions in docs/rdna3-log/LOG.md. Source: docs/rdna3-log/results.jsonl",
-             color=MUTED, fontsize=8)
-    fig.tight_layout()
-    fig.savefig(IMG / f"progress-{model}.png", dpi=150, bbox_inches="tight")
-    plt.close(fig)
+    stem = IMG / f"progress-{model}-{qslug(quant)}"
+    for mode, T in THEMES.items():
+        plt.rcParams.update({"font.family": "DejaVu Sans", "figure.facecolor": T["bg"], "axes.facecolor": T["bg"],
+                             "savefig.facecolor": T["bg"]})
+        llama_c = T["greys"][1]
+        fig, axes = plt.subplots(len(cells), 1, figsize=(max(10, 0.55 * len(runs) + 3), 1.9 * len(cells) + 2.2),
+                                 sharex=True, squeeze=False)
+        axes = list(axes[:, 0])
+        for ax, (kind, n) in zip(axes, cells):
+            for x, (d, lab) in enumerate(runs):
+                r = by.get((d, lab, kind, n))
+                if not r or not r.get("decode_tps"):
+                    continue
+                v = r["decode_tps"]
+                ax.bar(x, v, width=0.7, color=llama_c if is_llama(r) else T["hero"], linewidth=0)
+                ax.text(x, v + vmax * 0.02, f"{v:.0f}", ha="center", va="bottom", fontsize=7.5, color=T["ink2"])
+            ax.set_ylim(0, vmax * 1.22)
+            ax.yaxis.grid(True, color=T["grid"], lw=0.8)
+            ax.set_axisbelow(True)
+            for s in ("top", "right", "left"):
+                ax.spines[s].set_visible(False)
+            ax.spines["bottom"].set_color(T["axis"])
+            ax.tick_params(axis="both", colors=T["ink2"], labelsize=8, length=0)
+            ax.set_title(f"Decode tok/s, {KINDS.get(kind, kind)}, {klen(n)} prompt", loc="left", fontsize=10,
+                         color=T["ink"], fontweight="bold", pad=4)
+        axes[-1].set_xticks(range(len(runs)), [lab for _, lab in runs], rotation=40, ha="right", fontsize=7.5,
+                            color=T["ink2"])
+        fig.subplots_adjust(top=1 - 1.25 / fig.get_figheight(), hspace=0.45, left=0.06, right=0.99)
+        top = 1 - 1.25 / fig.get_figheight()
+        fig.text(0.01, top + 0.95 / fig.get_figheight(), f"{model} {quant}: every benchmark run, in order",
+                 fontsize=14, fontweight="bold", color=T["ink"], va="bottom")
+        fig.text(0.01, top + 0.68 / fig.get_figheight(), "Each bar is one run of rdna3/xbench.py  ·  decisions in "
+                 "docs/rdna3-log/LOG.md  ·  higher is better", fontsize=9.5, color=T["ink2"], va="bottom")
+        hs = [plt.Rectangle((0, 0), 1, 1, color=c) for c in (T["hero"], llama_c)]
+        fig.legend(hs, ["this engine", "llama.cpp"], loc="lower right", bbox_to_anchor=(0.99, top + 0.62 / fig.get_figheight()),
+                   ncol=2, frameon=False, fontsize=9, labelcolor=T["ink"], handlelength=1.0, handleheight=1.0)
+        fig.text(0.01, -0.07, footnote(rows), fontsize=8, color=T["ink2"], va="top")
+        fig.savefig(f"{stem}-{mode}.png", dpi=150, bbox_inches="tight", pad_inches=0.25)
+        plt.close(fig)
 
 
 def table(rows):
@@ -150,11 +128,11 @@ def table(rows):
 def main():
     IMG.mkdir(exist_ok=True)
     rows = load()
-    colors = color_of(list(dict.fromkeys(r["label"] for r in rows)))
-    for model in dict.fromkeys(r["model"] for r in rows):
-        mr = [r for r in rows if r["model"] == model]
-        compare(model, mr, colors)
-        progress(model, mr, colors)
+    featured = json.loads((HERE / "featured.json").read_text())
+    for key in dict.fromkeys((r["model"], r["quant"]) for r in rows):
+        gr = [r for r in rows if (r["model"], r["quant"]) == key]
+        compare(*key, gr, featured.get(f"{key[0]} {key[1]}", []))
+        progress(*key, gr)
     table(rows)
     print(f"{len(rows)} rows -> {IMG}, {HERE / 'TABLE.md'}")
 

@@ -5,9 +5,9 @@ kernel and measured at every step. One source tree runs two models, each at the 
 is built so more can be added. When a model is bigger than the card, the most used experts stay in VRAM and the rest
 come from system RAM.
 
-| tok/s, one RX 7900 XTX | file size vs 24 GB VRAM | decode English 4K / 32K | decode code 4K / 32K | prompt 4K / 32K |
+| tok/s, one RX 7900 XTX | file size vs 24 GB VRAM | decode English 4K / 32K | decode code 4K / 32K | prompt reading, English 4K / 32K |
 |---|---|---|---|---|
-| **Qwen4-35B-A3B UD-IQ4_XS**, this engine | 20.5 GB, fits | **190 / 184** | **211 / 202** | **4,001 / 5,320** |
+| **Qwen4-35B-A3B UD-IQ4_XS**, this engine | 20.5 GB, fits | **190 / 184** | **211 / 202** | **4,001 / 5,164** |
 | **Qwen4-35B-A3B UD-Q5_K_M**, this engine | 27 GB, 81% of experts in VRAM | **155 / 144** | **167 / 162** | **3,604 / 4,877** |
 | **Qwen3.8-Flash-Next IQ3_S** (125B), this engine | 82 GB, 3-4x the VRAM | **138 / 124** | **158 / 152** | 1,904 / 3,594 |
 | *For comparison, llama.cpp v1.1.1 + MTP (same files, same card):* | | | | |
@@ -129,11 +129,16 @@ Every tune is measured and kept, including the ones that did not help, so progre
 
 - [`docs/rdna3-log/LOG.md`](docs/rdna3-log/LOG.md): every change and decision, in order
 - [`docs/rdna3-log/TABLE.md`](docs/rdna3-log/TABLE.md): every benchmark result (`results.jsonl` is the source)
-- `docs/rdna3-log/img/`: the charts, redrawn with `.venv/bin/python docs/rdna3-log/plot.py`
+- `docs/rdna3-log/img/`: the charts, redrawn with `.venv/bin/python docs/rdna3-log/plot.py` (style: `chartstyle.py`)
 - [`docs/rdna3-log/NEXT.md`](docs/rdna3-log/NEXT.md): how to start, how to test a change, what to try next
 
-<p align="center"><img src="docs/rdna3-log/img/progress-qwen4-35b-a3b.png" width="80%" alt="Qwen4-35B-A3B: every benchmark run"></p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/rdna3-log/img/progress-qwen4-35b-a3b-iq4xs-dark.png">
+  <img src="docs/rdna3-log/img/progress-qwen4-35b-a3b-iq4xs-light.png" alt="Qwen4-35B-A3B IQ4_XS: every benchmark run, in order">
+</picture>
 
+Per model and quant, `img/` has `compare-<model>-<quant>` (llama.cpp against this engine) and
+`progress-<model>-<quant>` (every run), each in a light and a dark version.
 Test loop: `rdna3/q4quick.sh` (2 min, speed + exact-token check), then `REPEATS=5 rdna3/q4ab.sh "label" "ENV=1" "--flag"`
 (10 min, the number that goes in the record). Only changes the 5-run benchmark confirms are adopted.
 

@@ -114,3 +114,17 @@ Unsloth's UD-Q5_K_M has 27 GB of weights, more than the 24 GB card holds. The ne
 
 Quality (QUALITY.md test, perplexity): Q5_K_M 6.280 against IQ4_XS 6.337 in this engine (-0.9%; English -2.8%, code +1.1%).
 `--n-cpu-moe` 6 / 7 / 8 for llama.cpp gave 76 / 81 / 81 tok/s on a short prompt; at 6 VRAM was 99% full.
+
+## Repository trimmed to this project, charts redrawn, 2026-12-05
+
+- **Removed:** upstream Strata parts this box does not use: the desktop app (`apps/`), the Intel (`sycl/`) and Mac (`metal/`)
+  ports, packaging, Docker, integrations, Windows launchers, upstream's community benchmark results (2,185 files), and
+  the docs for those. History keeps them. `strata_cli/` and `strata_control/` stay (the server imports them).
+- **Checked:** clean builds of `engine/strata` and `engine/strata-qwen4-35b`.
+  - Qwen4 quick test: same tokens as the reference (code 226 tok/s, prose 205).
+  - Flash-Next: teacher-forced log-probabilities byte-identical between the binaries built before and after (4,995
+    positions).
+  - Both models serve and answer.
+- **Charts:** `plot.py` groups runs by model and quant. The Q5_K_M llama.cpp runs had reused the IQ4_XS labels, so the
+  old `compare-qwen4-35b-a3b.png` showed Q5_K_M llama.cpp numbers as the IQ4_XS baseline. It now writes
+  `compare-` and `progress-<model>-<quant>-{light,dark}.png` in the record style.
