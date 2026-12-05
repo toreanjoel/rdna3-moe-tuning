@@ -49,7 +49,10 @@ this is conservative. Today's measured decode on the same quick prompts is 223 t
 | English, 4K xbench | **207** | 191 | 156 |
 | English, short chats | **208** | 197 | 161 |
 
-<p align="center"><img src="img/dflash-acceptance.png" width="90%" alt="DFlash2 tokens per round and projected tok/s against the MTP head"></p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/dflash-acceptance-dark.png">
+  <img src="img/dflash-acceptance-light.png" alt="DFlash2 tokens per round and projected tok/s at 3, 5 and 7 drafts against the MTP head">
+</picture>
 
 ## What it means
 

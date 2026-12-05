@@ -37,14 +37,17 @@ def _colors(names, hero, T):
     return out, heroes
 
 
-def grouped_bars(out_stem, title, subtitle, footnote, groups, panels, hero, fmt="{:,.0f}", width=11.0):
+def grouped_bars(out_stem, title, subtitle, footnote, groups, panels, hero, fmt="{:,.0f}", width=11.0, colors=None):
     """Horizontal grouped bars, one panel per measure (never two scales on one axis). panels: [(panel title,
-    [(series name, [value per group or None]), ...]), ...]. Writes out_stem-light.png and out_stem-dark.png."""
+    [(series name, [value per group or None]), ...]), ...]. Writes out_stem-light.png and out_stem-dark.png.
+    colors: optional {"light": {name: hex}, "dark": {name: hex}} for named series (e.g. a one-hue ramp for a series
+    that steps through a setting); the rest follow the hero / grey rule. fmt may be a callable per panel index."""
     names = [s for s, _ in panels[0][1]]
     for mode, T in THEMES.items():
         plt.rcParams.update({"font.family": "DejaVu Sans", "figure.facecolor": T["bg"], "axes.facecolor": T["bg"],
                              "savefig.facecolor": T["bg"]})
-        colors, heroes = _colors(names, hero, T)
+        colors_, heroes = _colors(names, hero, T)
+        colors_.update((colors or {}).get(mode, {}))
         n = len(names)
         h = min(0.22, 0.8 / n)
         fig, axes = plt.subplots(1, len(panels), figsize=(width, 1.6 + 0.62 * len(groups) * max(1, n / 3)),
@@ -57,9 +60,9 @@ def grouped_bars(out_stem, title, subtitle, footnote, groups, panels, hero, fmt=
                 for y, v in zip(ys, vals):
                     if v is None:
                         continue
-                    ax.barh(y, v, height=h, color=colors[name], linewidth=0)
+                    ax.barh(y, v, height=h, color=colors_[name], linewidth=0)
                     big = name in heroes
-                    ax.text(v + m * 0.012, y, fmt.format(v), va="center", ha="left", fontsize=9.5 if big else 8.5,
+                    ax.text(v + m * 0.012, y, (fmt[pi] if isinstance(fmt, (list, tuple)) else fmt).format(v), va="center", ha="left", fontsize=9.5 if big else 8.5,
                             color=T["ink"] if big else T["ink2"], fontweight="bold" if big else "normal")
             ax.set_yticks(y0, groups if pi == 0 else [""] * len(groups))
             ax.set_ylim(-0.6, len(groups) - 0.4)
@@ -77,7 +80,7 @@ def grouped_bars(out_stem, title, subtitle, footnote, groups, panels, hero, fmt=
         fig.subplots_adjust(top=top, left=0.15, right=0.98)
         fig.text(0.012, top + 1.2 / fig.get_figheight(), title, fontsize=15, fontweight="bold", color=T["ink"], va="bottom")
         fig.text(0.012, top + 0.93 / fig.get_figheight(), subtitle, fontsize=10, color=T["ink2"], va="bottom")
-        hs = [plt.Rectangle((0, 0), 1, 1, color=colors[nm]) for nm in names]
+        hs = [plt.Rectangle((0, 0), 1, 1, color=colors_[nm]) for nm in names]
         fig.legend(hs, names, loc="lower left", bbox_to_anchor=(0.005, top + 0.42 / fig.get_figheight()), ncol=min(n, 4),
                    frameon=False, fontsize=9.5, labelcolor=T["ink"], handlelength=1.0, handleheight=1.0, columnspacing=1.6)
         fig.text(0.012, -0.35 / fig.get_figheight(), footnote, fontsize=8, color=T["ink2"])
