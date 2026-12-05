@@ -72,11 +72,12 @@
   "STRATA_GR_TAIL": "1",
   "STRATA_NORM_ROPE": "1",
   "STRATA_ROUTE_PLAN": "1",
-  "STRATA_RDNA_KQ_V": "1"
+  "STRATA_RDNA_KQ_V": "1",
+  "STRATA_DF_PLE": "1"
  },
  "sampling": {
-  "temperature": 0.7,
-  "top_p": 0.8,
+  "temperature": 1.0,
+  "top_p": 0.95,
   "top_k": 20,
   "presence_penalty": 0.0
  }

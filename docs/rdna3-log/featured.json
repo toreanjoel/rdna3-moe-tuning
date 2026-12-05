@@ -10,10 +10,6 @@
    "llama.cpp v1.1.1 + MTP"
   ],
   [
-   "strata-rdna3 (port, untuned)",
-   "this engine, first port (untuned)"
-  ],
-  [
    "MTP baseline (same session)",
    "this engine, MTP drafts"
   ],
@@ -22,8 +18,12 @@
    "this engine, DFlash2 drafts (before the expert kernel fixes)"
   ],
   [
-   "4-lane GEMVs (KQ_V=1, paired run)",
-   "this engine, DFlash2 drafts (now)"
+   "DF_PLE (greedy)",
+   "this engine, DFlash2 drafts (now, greedy)"
+  ],
+  [
+   "DF_PLE (temp 1)",
+   "this engine, DFlash2 drafts (now, temperature 1)"
   ]
  ],
  "qwen4-35b-a3b UD-Q5_K_M": [

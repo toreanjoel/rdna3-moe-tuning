@@ -40,7 +40,9 @@ def is_llama(r):
 def footnote(rows):
     dates = sorted(r["date"][:10] for r in rows)
     span = dates[0] if dates[0] == dates[-1] else f"{dates[0]} to {dates[-1]}"
-    return (f"RX 7900 XTX (gfx1100) · median of each run's repeats · 256 output tokens, temperature 0, thinking off · "
+    sampled = any(isinstance(r.get("sampling"), dict) for r in rows)   # xbench --temperature: the run's name says so
+    temp = "greedy (temperature 0) unless a run's name says otherwise" if sampled else "temperature 0"
+    return (f"RX 7900 XTX (gfx1100) · median of each run's repeats · 256 output tokens, {temp}, thinking off · "
             f"{span} · source: docs/rdna3-log/results.jsonl")
 
 

@@ -9,7 +9,7 @@ Protocol (same as rdna3/bench.py): for every input length, `--repeats` prompts o
 Qwen tokenizer + chat template in --tokenizer; Qwen3.8-Flash-Next and Qwen4-35B-A3B share the 248,320-token vocabulary)
 holding three secret codes at the start, middle and end, then a request for a long answer.  Two kinds of answer:
 `english` (an inventory-auditing guide) and `code` (a Python inventory-auditing module), because MTP drafting is
-accepted more often on code.  256 output tokens, temperature 0, seed 42, no prompt cache, thinking off.  One warm-up.
+accepted more often on code.  256 output tokens, temperature 0 (--temperature/--top-p/--top-k: sampled, seed 42 + repeat), no prompt cache, thinking off.  One warm-up.
 Speeds are the server's own timings when it reports them (llama.cpp-style `timings`), else client-side (TTFT for the
 prompt, the rest for decode).  A cell is the median of the repeats.  Each request must return the three codes.
 
@@ -126,14 +126,26 @@ def main():
     ap.add_argument("--tokenizer", default=str(ROOT.parent / "data" / "packs" / "iq3_s" / "tokenizer"))
     ap.add_argument("--no-record", action="store_true", help="print only, do not append to results.jsonl")
     ap.add_argument("--note", default="")
+    ap.add_argument("--temperature", type=float, default=0.0,
+                    help="0 = greedy (the old protocol); e.g. 1.0 with --top-p 0.95 --top-k 20 (the model card's thinking set)")
+    ap.add_argument("--top-p", type=float, default=None)
+    ap.add_argument("--top-k", type=int, default=None)
+    ap.add_argument("--seed", type=int, default=42, help="repeat r sends seed + r when sampling (temperature > 0)")
+    ap.add_argument("--spec-min-p", type=float, default=None, help="the engine's draft-probability floor for these requests only")
     a = ap.parse_args()
 
     service = B.encoder({"tokenizer": a.tokenizer})
     from serve.frontend import openai_to_messages
     count = lambda t: len(service.encode_prompt(*openai_to_messages(B.payload("x", t, a.max_tokens))))
 
-    def body(text):
+    def body(text, rep=0):
         b = B.payload(a.served_model or a.model, text, a.max_tokens)
+        b["temperature"] = a.temperature
+        if a.temperature > 0:
+            b["seed"] = a.seed + rep
+            if a.top_p is not None: b["top_p"] = a.top_p
+            if a.top_k is not None: b["top_k"] = a.top_k
+        if a.spec_min_p is not None: b["strata_tune"] = {"spec_min_p": a.spec_min_p}
         b["n_predict"] = a.max_tokens          # llama-server: hard cap even if max_tokens is mapped differently
         b["ignore_eos"] = True                 # both servers: always 256 tokens, so decode speeds compare
         return b
@@ -149,7 +161,7 @@ def main():
             for rep in range(a.repeats):
                 text = prompt_for(service, n, rep, kind)
                 n_prompt = count(text)
-                r = request(a.url, body(text))
+                r = request(a.url, body(text, rep))
                 pre, dec, acc, n_out, src = speeds(r, n_prompt)
                 ok = all(c in r["content"] for c in B.CODES)
                 rows.append((pre, dec, acc, ok, n_out, (r["usage"] or {}).get("prompt_tokens"), src))
@@ -162,7 +174,10 @@ def main():
                     "prefill_tps": med(0), "decode_tps": med(1), "accept": med(2),
                     "retrieval": sum(x[3] for x in rows) / len(rows), "out_tokens": [x[4] for x in rows],
                     "server_prompt_tokens": [x[5] for x in rows], "timing_source": rows[0][6], "note": a.note,
-                    "decode_runs": [x[1] for x in rows], "accept_runs": [x[2] for x in rows]}   # per prompt, for paired A/Bs
+                    "decode_runs": [x[1] for x in rows], "accept_runs": [x[2] for x in rows],   # per prompt, for paired A/Bs
+                    "sampling": ({"temperature": a.temperature, "top_p": a.top_p, "top_k": a.top_k, "seed": a.seed}
+                                 if a.temperature > 0 else "greedy")}
+            if a.spec_min_p is not None: cell["spec_min_p"] = a.spec_min_p
             print(f"{kind:8} {n:>7} {cell['prefill_tps'] or 0:9.1f} {cell['decode_tps'] or 0:8.1f} "
                   f"{(cell['accept'] or 0):7.2f} {cell['retrieval']:5.2f}", flush=True)
             if not a.no_record:

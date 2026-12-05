@@ -45,7 +45,12 @@ int main(int argc, char** argv) {
         cudaMemset(xq, 3, (size_t) sh.n_in * 8);
         std::vector<float> ones((size_t) sh.n_in / 32 * 8, 0.01f);
         cudaMemcpy(xd, ones.data(), ones.size() * 4, cudaMemcpyHostToDevice);
-        for (int var : {1, 2, 4, 7, 8, 10, 11, 12}) {
+        std::vector<int> vars = {1, 2, 4, 7, 8, 10, 11, 12};   // STRATA_DF2_VARIANTS=7,10: only those
+        if (const char* e = std::getenv("STRATA_DF2_VARIANTS")) {
+            vars.clear();
+            for (const char* c = e; *c; ) { vars.push_back(std::atoi(c)); while (*c && *c != ',') ++c; if (*c) ++c; }
+        }
+        for (int var : vars) {
             strata::kernels::df2_gemm_variant(var);
             const int ncols = ncols_run;
             cudaDeviceSynchronize();

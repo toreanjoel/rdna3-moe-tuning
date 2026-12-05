@@ -351,3 +351,78 @@ tokens every time. So kernel A/B tests belong in the CLI; the 5-repeat server be
 What is left in a 6-row round (11.90 ms of GPU time plus ~3.2 ms between 887 kernels, timed one kernel at a time):
 hyper-connection reads 1.65 ms (77 launches), gate/up 1.52, down 1.06, Q5_K qkv/z 1.00, Q8_0 GEMVs 1.14 (the shared
 expert and the rest, 105 launches), the head 0.59, the router 0.50, the GDN step 0.39, the drafter's GEMMs 0.65.
+
+## Qwen4: toward 500 tok/s, step 4: temperature 1, and the PLE batch switch, 2026-12-06
+
+Every speed so far was greedy (temperature 0). That makes A/B tests and byte checks possible, and it is the best case
+for drafting. The owner uses temperature 1, so this step checks that drafting stays exact when sampling, measures it,
+and makes it the server's default.
+
+### Is drafting exact when sampling?
+
+Yes. In each verify window the model samples its own token at every row (`Verifier::run` in `verify.cpp`, the host's
+`sample_tokens`), with a random draw fixed by the seed and the position (`Philox(seed, position)`). A draft is kept only
+when it equals the model's own sampled token at that position (`generate.cpp`, the acceptance loop after `ver.run`).
+DFlash2 proposes one fixed token per position, and for such a draft this keeps exactly what the usual
+rejection-sampling rule keeps (the draft survives with probability p(draft); otherwise the token comes from the
+model's distribution without the draft). So the text is a true sample from the model, and the draw for a position
+does not depend on how the text was cut into windows.
+
+Checked: the CLI with `--temperature 1 --top-p 0.95 --top-k 20 --seed 1` gave the same 514 tokens twice on both
+prompts. The server gave the same text for the same seed after its first request; the first request on a fresh
+server can differ a little, for the reason in step 3 (the window costs it learns change the arithmetic slightly). That is
+not a sampling fault: every run is a correct sample.
+
+### Temperature 1 against greedy, same build, same server
+
+`rdna3/xbench.py --temperature 1.0 --top-p 0.95 --top-k 20` (new options; repeat r sends seed 42 + r), 5 repeats a
+cell, four runs alternating greedy and temperature 1 on one server (`STRATA_RDNA_KQ_V=1 STRATA_DF_PLE=1`, daily
+tune). Each number is the mean of the two runs' medians.
+
+| tok/s | English 4K | English 32K | code 4K | code 32K | draft acceptance English / code |
+|---|---|---|---|---|---|
+| greedy | 206.2 | 201.2 | 265.6 | 236.2 | 0.60 / 0.67 |
+| temperature 1, top-p 0.95, top-k 20 | 194.1 | 194.0 | 257.7 | 241.7 | 0.55 / 0.68 |
+| change | -6% | -4% | -3% | +2% | |
+
+English loses 4-6% (fewer drafts match a sampled token); code is about the same. The single-prompt CLI runs agree:
+code 287-308 and prose 186-200 tok/s over three seeds, against greedy's 307 / 182. Which text gets written moves the
+speed more than greedy against sampled does.
+
+The server's default sampling for Qwen4 (`rdna3/configs/qwen4-1gpu.json`, `qwen4q5-1gpu.json`) is now temperature 1.0,
+top-p 0.95, top-k 20 (the model card's thinking set; it was 0.7 / 0.8 / 20). A request's own values still win.
+
+The window floor (`--spec-min-p`, sent per request with `strata_tune`) at temperature 1, English and code 4K, 6
+repeats each: 0.3 gave 194.7 / 255.2, 0.5 195.4 / 257.1, 0.6 199.4 / 256.3, and 0.4 (the default) 203.6 / 271.0 at the
+start and 197.8 / 259.4 at the end of the sweep. All inside the drift; 0.4 stays. (A greedy CLI sweep of the same
+rule moved prose from 182 to 220 tok/s, but there each setting writes different text after the first 20-120 tokens, so it says
+nothing about the rule.)
+
+### Adopted: `STRATA_DF_PLE=1`
+
+The per-layer-input (PLE) steps at layer 1 ran row by row: 8 small kernels a row, 48 a 6-row window. The existing
+opt-in `STRATA_DF_PLE=1` does the window in 8 launches with the same arithmetic. CLI, two alternating pairs: code
+306.6 / 306.3 against 304.1 / 304.2 tok/s (+0.8%), prose 182.5 / 182.9 against 181.5 / 179.8, the same tokens
+(34e4c977). It is on in `qwen4-1gpu.json`. The server numbers above are with it.
+
+### Tried, not adopted
+
+| try | result |
+|---|---|
+| PLE row reads: skip the per-row `madvise` when the table is locked in RAM | host time 0.098 -> 0.029 ms a round, speed +-0 (not on the critical path); reverted |
+| `STRATA_DF2_PRIO=1` (the drafter on a high-priority stream) | code +0.4%, prose -0.1% (three runs each): noise |
+| `STRATA_DF2_FORK=1` | -0.3% |
+| `STRATA_SH_STREAM=1` (shared expert on its own stream) | code -32%, prose -8 to -23% |
+| `HIP_FORCE_DEV_KERNARG=1` | +-0 |
+| `STRATA_VERIFY_EARLY_PLE_FLAG=1` | -0.9% |
+| `STRATA_QFUSE_HC=1`, `STRATA_FUSE_HITS=1` (gfx12 defaults) | +-0 / -0.3% |
+| `STRATA_DF2_ATTN_CHUNK=32` | the engine aborts ("corrupted size vs. prev_size") while capturing the 5-row window; a bug, left off |
+
+Two things measured on the way:
+
+- The drafter's small GEMMs are bound by load latency and launch cost, not arithmetic. `dflash2_gemm_bench` (new
+  `STRATA_DF2_VARIANTS=` option): the loads-only variant 9 is barely faster than the real kernels (o 14.3 against 18.9
+  us, kv 9.3 against 11.3, qkv 15.5 against 21.7). A faster inner loop would not help them; fewer launches would.
+- The card does slow down after idle gaps, but only a little: a 22 MB read takes 37 us back to back, 41-43 us after
+  a 30-300 us gap and 48 us after 1-3 ms (`DS_UCLK`, `GFXOFF` on; memory clock 96 MHz at idle). Not the cause of
+  the slow first drafter kernels in the per-kernel trace, which comes from timing one kernel at a time.
