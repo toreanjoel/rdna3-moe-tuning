@@ -55,6 +55,25 @@ an output-changing step needs the llama.cpp quality check; a change to shared co
 (teacher-forced log-probabilities byte-identical to `../logs/strata.pre-qwen4`, and the same tokens on an 8K prompt - the
 commands are in the session that made QUALITY.md: `quant_quality.py run` with the iq3-1gpu config and both binaries).
 
+## Queued: trim the repository to what this project uses (after the Q5_K_M benchmark)
+
+The plan is one commit that removes upstream parts this project does not use: `apps/`, `sycl/`, `metal/`,
+`bench/results/`, `packaging/`, `docker/`, `Dockerfile`, `flake.*`, `*.bat`, `setup.py`, `integrations/`, probably
+`strata_cli/`, and the docs for other platforms.
+
+- Keep `strata_control/`: `serve/` imports it.
+- Before committing:
+  - grep for imports of every removed folder;
+  - clean builds of `engine/strata` and `engine/strata-qwen4-35b`;
+  - serve both models;
+  - `q4quick.sh` gives the same tokens.
+- With the trim, refresh the README and charts:
+  - one consistent chart style (palette, fonts, labelled axes, values on bars), redrawn by `docs/rdna3-log/plot.py`;
+  - clean tables (units in headers, the best value in bold, a measured date per table);
+  - the Q5_K_M and DFlash2 results next to the IQ4_XS ones.
+- History keeps every removed file. Future `git merge upstream/main` shows modify/delete conflicts on them: keep them
+  deleted.
+
 ## Next up: DFlash2 in the engine (step 2)
 
 Step 1 (2026-12-05, [DFLASH.md](DFLASH.md)) measured the public DFlash2 drafter on Qwen4. It projects code at ~275-315 tok/s

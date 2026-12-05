@@ -99,3 +99,18 @@ at 3 / 5 / 7 drafts: code 3.04-3.21 / 3.63-4.03 / 4.05-4.47, English 2.30 / 2.43
 code 2.47, prose 2.15. Measured verify cost: 9.9 ms at 5 rows, 14.8 ms at 8 rows (~1.6 ms a row). Projected decode with
 ~1.2 ms of drafting: code ~275-315 tok/s (best at 5 drafts), English ~205 (best at 3 drafts).
 **Decision: worth building, with a window that adapts per round.** Code is +25-40%; English is ~+5%.
+
+## Qwen4: UD-Q5_K_M on one card, 2026-12-05 ([Q5_K_M.md](Q5_K_M.md))
+
+Unsloth's UD-Q5_K_M has 27 GB of weights, more than the 24 GB card holds. The new setup `qwen4q5-1gpu` keeps 8,320 of
+10,240 experts in VRAM, and the rest are read over PCIe on a miss.
+
+| try | English 4K / 32K | code 4K / 32K | prompt 4K / 32K | decision |
+|---|---|---|---|---|
+| llama.cpp v1.1.1, `--n-cpu-moe 8` | 51 / 48 | 51 / 48 | 1,698 / 1,624 | baseline |
+| llama.cpp v1.1.1 + MTP, `--n-cpu-moe 8` | 66 / 63 | 71 / 67 | 1,632 / 1,546 | baseline |
+| this engine, all-experts profile (layer order); hit rate 89.5% | 113 / 109 | 121 / 118 | 3,324 / 4,862 | superseded |
+| this engine, usage profile (routing of 2 short chats); hit rate 99.6% | **155 / 144** | **167 / 162** | 3,604 / 4,877 | **adopted** (`rdna3/profiles/qwen4-q5km-usage.bin`) |
+
+Quality (QUALITY.md test, perplexity): Q5_K_M 6.280 against IQ4_XS 6.337 in this engine (-0.9%; English -2.8%, code +1.1%).
+`--n-cpu-moe` 6 / 7 / 8 for llama.cpp gave 76 / 81 / 81 tok/s on a short prompt; at 6 VRAM was 99% full.

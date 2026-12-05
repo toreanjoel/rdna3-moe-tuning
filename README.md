@@ -92,6 +92,26 @@ flowchart LR
   E2 --> SV
 ```
 
+## Qwen4 at Q5_K_M: bigger than the card
+
+Unsloth's UD-Q5_K_M has 27 GB of weights, and the card has 24 GB. This engine keeps the 8,320 most used of the
+10,240 experts in VRAM, ranked by a routing trace (`SETUP=qwen4q5-1gpu ./strata-rdna3.sh serve`). 99.6% of expert reads
+hit VRAM.
+
+| tok/s, 2026-12-05 | decode English 4K / 32K | decode code 4K / 32K | prompt 4K / 32K |
+|---|---|---|---|
+| llama.cpp v1.1.1 + MTP, Q5_K_M (`--n-cpu-moe 8`) | 66 / 63 | 71 / 67 | 1,632 / 1,546 |
+| **this engine, Q5_K_M** | **155 / 144** | **167 / 162** | **3,604 / 4,877** |
+| this engine, IQ4_XS (fits in VRAM) | 190 / 184 | 211 / 202 | 4,001 / 5,164 |
+
+Q5_K_M has 0.9% lower perplexity than IQ4_XS (English -2.8%), at about 80% of its decode speed. Details, the split
+and how to reproduce it: [`docs/rdna3-log/Q5_K_M.md`](docs/rdna3-log/Q5_K_M.md).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/rdna3-log/img/qwen4-q5km-dark.png">
+  <img src="docs/rdna3-log/img/qwen4-q5km-light.png" alt="Qwen4-35B-A3B Q5_K_M on one RX 7900 XTX: llama.cpp against this engine">
+</picture>
+
 ## Is it correct?
 
 Every position of a fixed 5,000-token text set was scored by this engine and by llama.cpp on the same tokens

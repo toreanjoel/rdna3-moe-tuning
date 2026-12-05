@@ -22,7 +22,9 @@ PACKS = {"iq3xxs": ("iq3_xxs", "IQ3_XXS/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-00001
          "q4": ("unsloth-ud-q4_k_xl", "unsloth-UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf"),
          # Qwen4-35B-A3B (engine/strata-qwen4-35b): the Unsloth GGUF rewritten by tools/qwen4_strata_gguf.py, its pack by
          # tools/iq_pack.py --compat-bf16 (no experts.bin: every expert is resident, read from the GGUF); README "Qwen4-35B-A3B"
-         "qwen4": ("qwen4-35b-iq4xs", "Qwen4-35B-A3B/UD-IQ4_XS-strata/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf")}
+         "qwen4": ("qwen4-35b-iq4xs", "Qwen4-35B-A3B/UD-IQ4_XS-strata/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"),
+         # UD-Q5_K_M (27 GB of weights: not every expert fits in VRAM; the cache holds the hot ones, the CPU the rest)
+         "qwen4q5": ("qwen4-35b-q5km", "Qwen4-35B-A3B/UD-Q5_K_M-strata/Qwen4-35B-A3B-UD-Q5_K_M-00001-of-00002.gguf")}
 
 
 def fill(value, subst):
