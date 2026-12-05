@@ -29,8 +29,12 @@ table come from `plot.py` (`img/`, `TABLE.md`). Run-to-run noise on this box: ab
 | **+ fused top-k + resident plan** (`STRATA_ROUTE_PLAN=1`: router_topk_plan_kernel, the last block builds the plan; exact) | 181 / 182 | 211 / 193 | 5,525 | **adopted** (5 reps, +0.4..1.3%) |
 | draft profile (`STRATA_MTP_PROFILE`): first draft 0.61 ms, each further step 0.52 ms (head GEMV over 65K tokens 0.12-0.15, at bandwidth) | | | | nothing grossly slow: smaller draft vocabulary (zh60k) +-0 |
 | **`--spec 3 --spec-min-p 0.4`** (was 4 / 0.5; re-tuned for the faster rounds) | **188 / 181** | **209 / 201** | 5,518 | **adopted** (5 reps, +1.7% mean) |
+| one more graph node, measured in the engine (`STRATA_DEBUG_PAD=N` empty kernels a layer, removed again) | 5 / 10 a layer: -4.8% / -9.3% | ~2.8 us a node: the ~970 nodes of a window cost ~2.7 ms, the kernels themselves ~6.7 ms. rocprofv3's "exclusive" time understates kernel work (calibrated on rdna3/graphbench.hip) - kernel efficiency is the bigger lever, fusion the smaller |
+| `DEBUG_HIP_FORCE_GRAPH_QUEUES` 0 / 1 | +-0 | no effect |
+| hyper-connection read: up-pass weights loaded before the grid barrier (exact) | +-0 / -1% | removed |
+| **`--ple-io ram`** (n-gram table locked in RAM; the layer-1 wait for the window's rows was 217 us a window on SSD reads) | **190 / 184** | **211 / 202** | 5,164 | **adopted for decode**: +0.6..1.5% decode, prompts -3.2..3.6%, 11.5 GB of RAM locked (`XARGS="--ple-io direct"` restores) |
 
-**Where this leaves single-chat decode (2026-12-05):** 188 / 181 English, 209 / 201 code on the 4K / 32K benchmark,
+**Where this leaves single-chat decode (2026-12-05):** 190 / 184 English, 211 / 202 code on the 4K / 32K benchmark,
 ~225-230 on short prompts (`xconc.py`, N=1). Batched requests plateau at ~245 tokens/s in total, so this engine's verify
 window - not the drafting - is the ceiling: ~9 ms fixed per window + ~1.3 ms per row. Past it needs the window itself
 cheaper: the hyper-connection read (2.3 ms a window, ~6x its data), the Q5_K GDN projections (~2x), and fewer dependent

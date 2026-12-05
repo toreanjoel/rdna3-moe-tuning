@@ -4,7 +4,7 @@
   "llama.cpp v1.1.1",
   "llama.cpp v1.1.1 + MTP",
   "strata-rdna3 (port, untuned)",
-  "+spec 3, min-p 0.4 (5 reps)"
+  "+ple-io ram (5 reps)"
  ],
  "qwen3.8-flash-next": [
   "strata-rdna3 (prod)"

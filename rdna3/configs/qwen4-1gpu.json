@@ -39,7 +39,7 @@
   "--kv",
   "int8",
   "--ple-io",
-  "direct",
+  "ram",
   "--ple-row-cache",
   "1048576",
   "--stats",
