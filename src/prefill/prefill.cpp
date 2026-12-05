@@ -1332,6 +1332,22 @@ Prefill::~Prefill() {
     release();
 }
 
+bool Prefill::reserve_taps(int64_t n_embd, std::string& err) {
+#if defined(STRATA_HAVE_DFLASH2)
+    if (tap_dev_ != nullptr || tap_layers_.empty()) return true;
+    if (cudaMalloc((void**) &tap_dev_, (size_t) tap_cap_ * tap_layers_.size() * (size_t) n_embd * 4) != cudaSuccess) {
+        (void) cudaGetLastError();
+        tap_dev_ = nullptr;
+        err = "prefill: the DFlash2 tap staging does not fit in VRAM";
+        return false;
+    }
+#else
+    (void) n_embd;
+    (void) err;
+#endif
+    return true;
+}
+
 void Prefill::clear_taps() {
     if (tap_dev_ != nullptr) {
         cudaFree(tap_dev_);
@@ -3324,7 +3340,8 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
             return false;
         }
         tap_slot.assign((size_t) g.n_layers, -1);
-        for (size_t i = 0; i < tap_layers_.size(); ++i) tap_slot[(size_t) tap_layers_[i]] = (int) i;
+        for (size_t i = 0; i < tap_layers_.size(); ++i)
+            if (tap_layers_[i] + (tap_mix_ ? 1 : 0) < g.n_layers) tap_slot[(size_t) tap_layers_[i] + (tap_mix_ ? 1 : 0)] = (int) i;
     }
 #endif
     // [claude] STRATA_TP_PREFILL_OWNROWS: the own-row buffers point at their allocations again when the read ends
@@ -4405,6 +4422,11 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                              mixedbflo_o);
                 }
 
+#if defined(STRATA_HAVE_DFLASH2)
+                if (tap_mix_ && half == 0 && tap_rows > 0 && tap_slot[(size_t) l] >= 0)   // Qwen4's DFlash2 tap: this layer's attention mix
+                    strata::kernels::df2_tap_copy(m.mixed + (size_t) tap_t0 * N, N, tap_dev_ + (size_t) tap_slot[(size_t) l] * N,
+                                                  (int64_t) tap_layers_.size() * N, (int) tap_rows, N, m.cs);
+#endif
                 if (wd_q8.data) {   // the HC GEMMs that read the scratch are enqueued: the next user waits for them
                     core::NativeDense::hc_bf16_release(m.cs, 0, 0);
                     core::NativeDense::hc_bf16_release(m.cs, 1, 0);
@@ -6668,7 +6690,7 @@ bool Prefill::run_impl(const int64_t* tokens, int64_t n, int64_t pos0, std::stri
                 // [claude] DP: the layer's state (written by its attention half) to the other GPU for chunk k+1
                 if (dp && half == 0 && !dp_publish(l, dp_k, p0, T, err)) return false;
 #if defined(STRATA_HAVE_DFLASH2)
-                if (half == 1 && tap_rows > 0 && tap_slot[(size_t) l] >= 0)   // DFlash2: this layer's completed output, mean of the streams
+                if (!tap_mix_ && half == 1 && tap_rows > 0 && tap_slot[(size_t) l] >= 0)   // DFlash2: this layer's completed output, mean of the streams
                     strata::kernels::df2_tap_rows(m.R + (size_t) tap_t0 * D, tap_dev_ + (size_t) tap_slot[(size_t) l] * N, (int64_t) tap_layers_.size() * N, N,
                                                   (int) HC, (int) tap_rows, m.cs);
 #endif

@@ -58,6 +58,20 @@ def config(setup, data, gpus=None, vision=True):
         else:
             cfg["args"] += [f] + ([v] if v is not None else [])
         i += 2 if v is not None else 1
+    # DFlash2 (the Qwen4 IQ4_XS default): without its pack the MTP drafts, at the settings measured best for it
+    fb = cfg.pop("draft_fallback", None)
+    cfg.pop("_draft_fallback", None)
+    a = cfg["args"]
+    if "--draft-model" in a and a[a.index("--draft") + 1] == "dflash2" and not Path(a[a.index("--draft-model") + 1]).is_file():
+        print(f"note: no DFlash2 pack at {a[a.index('--draft-model') + 1]}: the MTP drafts instead (to make it: "
+              "tools/dflash2_pack.py, docs/rdna3-log/DFLASH.md)", file=sys.stderr)
+        for f in ("--draft", "--draft-model", "--draft-cap"):
+            if f in a:
+                i = a.index(f)
+                del a[i:i + 2]
+        for f, v in (fb or {}).items():
+            if f in a:
+                a[a.index(f) + 1] = v
     count = int(setup.split("-")[1][0])
     cfg["gpu"] = [int(x) for x in gpus.split(",")] if gpus else list(range(count))
     if len(cfg["gpu"]) != count:

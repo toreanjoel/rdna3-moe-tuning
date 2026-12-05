@@ -5,7 +5,42 @@ DFlash2 is a 5-layer drafter that proposes 7 tokens in one pass. It reads five h
 folder `dflash2/` (Apache-2.0, 790 MB BF16), kept in `data/models/Qwen4-35B-A3B/dflash2/`. The reference
 implementation read for this study is satellitedown/qwengine (CUDA, RTX 5090, Apache-2.0).
 
-This is step 1: measure before building. Nothing in the engine changed.
+This was step 1: measure before building. Step 2, the drafter in the engine, is below; it is the Qwen4 IQ4_XS default now.
+
+## Step 2: in the engine (2026-12-05)
+
+The engine already had upstream Strata's DFlash2 drafter for Flash-Next (CLI only). It now takes Qwen4's drafter too:
+
+| | Flash-Next's drafter | Qwen4's drafter |
+|---|---|---|
+| width, heads (query / K/V) | 2560, 32 / 8 | 2048, 16 / 2 |
+| block attention | sees the whole block | causal |
+| taps | mean of the streams after layers 5 / 15 / 25 / 35 / 45 | attention mix read by layers 20 / 24 / 28 / 32 / 36 |
+
+It runs in the server too, one conversation at a time. A 5-run benchmark against the MTP drafts, same session:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/dflash2-engine-dark.png">
+  <img src="img/dflash2-engine-light.png" alt="Qwen4-35B-A3B IQ4_XS decode and prompt speed: llama.cpp + MTP, this engine with MTP drafts, this engine with DFlash2 drafts">
+</picture>
+
+| tok/s | English 4K / 32K | code 4K / 32K | prompt 4K / 32K |
+|---|---|---|---|
+| MTP drafts, window 3 | 190 / 184 | 211 / 202 | 3,998 / 5,153 |
+| **DFlash2 drafts, window up to 6** | **196 / 193** | **255 / 228** | 3,828 / 4,946 |
+| projected in step 1 | ~205 | ~275-315 | - |
+
+- **Below the projection** for two reasons:
+  - the drafter takes 1.45 ms a round, against the 1.2 ms budget;
+  - acceptance falls on long prompts (code 0.76 at 4K, 0.66 at 32K); the study only had 4K prompts.
+- **The window:** the engine's cost-aware rule chooses it each round. It learns how often a draft of a given
+  probability holds and what each window width costs on this card. A fixed probability cut left English below the
+  MTP.
+- **Prompt processing is ~4% lower** after the first request. Not yet explained: see LOG.md.
+- **Make the pack** (539 MB, ~2 s):
+  `tools/dflash2_pack.py ../data/models/Qwen4-35B-A3B/dflash2/model.safetensors ../data/models/Qwen4-35B-A3B/dflash2/config.json ../data/dflash2/qwen4-35b-dflash2.q8.pack --tap-point attn_mix_next`
+- **Check the drafter** against `sim.py` on real taps:
+  `rdna3/dflash/mk_parity_case.py`, then `dflash2_parity` (a build target).
 
 ## Method
 

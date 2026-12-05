@@ -370,7 +370,9 @@ public:
     /// DFlash2 (before init): keep the completed outputs of these layers (zero-based; the mean of the hc streams) for every row of
     /// each window in a device buffer, tap_dev() = [max_t][n_taps][n_embd] floats, valid until the next window.  Single-stage
     /// verifiers only; STRATA_TAP_FILE (research dump) turns the same buffer on without this call.
-    void set_taps(const std::vector<int>& layers) { tap_req_ = layers; }
+    /// attn_mix_next (Qwen4's drafter): tap id = the attention hyper-connection mix read by layer id + 1 (`mixed`), not the mean of the
+    /// streams after layer id.
+    void set_taps(const std::vector<int>& layers, bool attn_mix_next = false) { tap_req_ = layers; tap_mix_ = attn_mix_next; }
     const float* tap_dev() const { return tap_dev_; }
     bool tapping() const { return tap_on_; }
 
@@ -647,6 +649,7 @@ private:
     // (the residual with its pending FFN write applied, the mean of the hc streams) per row; run() appends
     // (pos, token, taps) records to the file.
     bool tap_on_ = false;
+    bool tap_mix_ = false;                        ///< set_taps(.., attn_mix_next): the slots sit at layer id + 1, read from mixed_
     std::vector<int> tap_req_;                    ///< set_taps
     std::vector<int> tap_layers_;                 ///< the tapped layer ids (zero-based, completed outputs)
     std::vector<int> tap_slot_;                   ///< layer -> slot in tap_layers_, or -1

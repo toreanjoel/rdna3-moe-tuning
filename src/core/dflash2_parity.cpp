@@ -2,7 +2,7 @@
 //
 //     dflash2_parity <pack> <case.bin> [rounds]
 //
-// case.bin comes from tools/dflash2/mk_parity_case.py: n_ctx random tap rows, an anchor, a random Q8_0 head over a draft-vocabulary subset, the
+// case.bin comes from tools/dflash2/mk_parity_case.py (Flash-Next) or rdna3/dflash/mk_parity_case.py (Qwen4, real taps): n_ctx random tap rows, an anchor, a random Q8_0 head over a draft-vocabulary subset, the
 // target embedding rows of the anchor and the mask token, and the torch answer (tokens, probabilities, the 8 final normalized rows).  The engine's
 // drafter reads the same pack (Q8_0 weights, Q8_1 activations), so the rows agree to quantization noise, not bitwise: the test checks the rows'
 // cosine similarity, the walk's tokens and the time of a round.
@@ -27,7 +27,7 @@ int main(int argc, char** argv) {
     int32_t hdr[4];
     if (std::fread(hdr, 4, 4, f) != 4) return 2;
     const int n_ctx = hdr[0], anchor = hdr[1], vp = hdr[2];
-    const int H = 2560, tapn = 5 * H;
+    const int H = hdr[3] > 0 ? hdr[3] : 2560, tapn = 5 * H;   // hdr[3]: the drafter's width (rdna3/dflash/mk_parity_case.py: Qwen4's 2048)
     std::vector<float> taps((size_t) n_ctx * tapn), emb(2 * H), fn_ref(8 * H);
     std::vector<int32_t> dvocab(vp), tok_ref(7);
     std::vector<float> prob_ref(7);

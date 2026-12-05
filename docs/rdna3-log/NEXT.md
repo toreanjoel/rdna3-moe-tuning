@@ -8,11 +8,13 @@ the correctness checks, [TABLE.md](TABLE.md) and `img/` for every result.
 |---|---|---|---|
 | Qwen3.8-Flash-Next IQ3_S (unchanged, byte-identical to before the port) | 138 / 124 | 158 / 152 | 1,904 / 3,594 |
 | Qwen4-35B-A3B UD-IQ4_XS, llama.cpp v1.1.1 + MTP | 97 / 90 | 113 / 99 | 2,703 / 2,307 |
-| **Qwen4-35B-A3B UD-IQ4_XS, this engine** | **190 / 184** | **211 / 202** | 4,001 / 5,164 |
+| **Qwen4-35B-A3B UD-IQ4_XS, this engine** (DFlash2 drafts, [DFLASH.md](DFLASH.md)) | **196 / 193** | **255 / 228** | 3,828 / 4,946 |
+| Qwen4-35B-A3B UD-IQ4_XS, this engine with MTP drafts (until 2026-12-05) | 190 / 184 | 211 / 202 | 3,998 / 5,153 |
 | Qwen4-35B-A3B UD-Q5_K_M, llama.cpp v1.1.1 + MTP (`--n-cpu-moe 8`) | 66 / 63 | 71 / 67 | 1,632 / 1,546 |
 | **Qwen4-35B-A3B UD-Q5_K_M, this engine** (8,320 of 10,240 experts in VRAM, [Q5_K_M.md](Q5_K_M.md)) | **155 / 144** | **167 / 162** | 3,604 / 4,877 |
 
-Short prompts decode at ~225-230 tok/s; several chats at once (`--batch`) reach ~245 tok/s in total.
+Short prompts on IQ4_XS: code ~300-330 tok/s, prose ~220-225 (CLI quick test, DFlash2). Several chats at once (`--batch`,
+MTP drafts) reach ~245 tok/s in total.
 
 ## Start a model
 
@@ -34,7 +36,9 @@ cd ~/work/rdna3
 ./strata-rdna3.sh qwen4 build      # engine/strata-qwen4-35b    (Qwen4 shape)
 ```
 
-Qwen4's settings are in `rdna3/configs/qwen4-1gpu.json`. One-off overrides: `XENV="STRATA_X=1" XARGS="--flag v"`, for
+Qwen4's settings are in `rdna3/configs/qwen4-1gpu.json`. IQ4_XS drafts with DFlash2 when
+`data/dflash2/qwen4-35b-dflash2.q8.pack` exists (make it: [DFLASH.md](DFLASH.md#step-2-in-the-engine-2026-12-05));
+without it, or with `XARGS="--draft mtp --spec 3"`, the MTP drafts. One-off overrides: `XENV="STRATA_X=1" XARGS="--flag v"`, for
 example `XARGS="--ple-io direct"` (prompts +3.5%, decode -1%, frees the 11.5 GB of RAM the n-gram table locks) or
 `XARGS="--max-context 262144"` (256K context; it fits, not yet benchmarked).
 
@@ -70,44 +74,31 @@ On a `git merge upstream/main`, the removed files come back as modify/delete con
 Charts: `plot.py` now groups runs by model AND quant (the Q5_K_M llama.cpp runs reuse the IQ4_XS labels, and the old
 compare chart had mixed them) and draws in the record style (`chartstyle.py`, light + dark).
 
-## Next up: DFlash2 in the engine (step 2)
+## Done 2026-12-05: DFlash2 drafts on Qwen4 IQ4_XS (the default)
 
-Step 1 (2026-12-05, [DFLASH.md](DFLASH.md)) measured the public DFlash2 drafter on Qwen4. It projects code at ~275-315 tok/s
-(now 211-223) and English at ~205 (now 190-195). The weights are already in `data/models/Qwen4-35B-A3B/dflash2/`. The
-reference implementation is satellitedown/qwengine (`src/kernels/dflash/dflash.cu`, `src/model/forward.cpp` `dflash_*`,
-Apache-2.0: keep its notice on adapted code). `rdna3/dflash/sim.py` is a working numpy reference to check the HIP kernels
-against, row for row.
+Upstream's DFlash2 drafter now takes Qwen4's drafter (2048 wide, 16 / 2 heads, causal block attention, taps at the
+attention mix of layers 20-36) and runs in the server, one conversation at a time. The window comes from the
+cost-aware rule. 5-run result: code 255 / 228, English 196 / 193 (MTP: 211 / 202, 190 / 184); prompts ~4% slower
+(below). Checked:
+- the drafter against `sim.py` on real taps (7 of 7);
+- Qwen4 with the drafter off gives the same tokens;
+- Flash-Next's log-probabilities are byte-identical.
 
-The plan, in order:
-
-1. **Loader + converter.** Write a `tools/dflash_rt.py` that turns `model.safetensors` into a runtime folder. The
-   projections go to Q8_0 (~0.28 GB); the norms, conv kernels and selector stay BF16. The selector codebooks are 2 x 127
-   MB, and only gathered rows are read, so they can stay in RAM or VRAM. Add a `--dflash DIR` flag that replaces `--mtp`.
-2. **Tap capture in verify.** After the attention hyper-connection read of layers 20 / 24 / 28 / 32 / 36, copy the
-   mixed 2048-vector of each window row into a `[rows][5][2048]` buffer. That is 5 small copy kernels per window. Only
-   the accepted rows enter the context.
-3. **Context ring.** For each accepted row: `fc` (10240 -> 2048), `hidden_norm`, then per drafter layer k/v, `k_norm` and
-   RoPE (theta 1e7). These are written into a 2048-slot ring per layer (5 x 2 x 2048 x 256 x 2 B = 10 MB).
-4. **Drafter pass.** This is 8 rows (the anchor + 7 `<|MASK|>`).
-   - Per layer: the norm, the dynamic 2-tap grouped conv, qkv, causal sliding-window GQA over ring + block, o_proj, the
-     conv + residual, then the same around the SwiGLU MLP.
-   - The existing Q8_0 GEMV kernels serve all of it; only the conv, the attention and the selector are new.
-   - Head: the final norm, then the **existing 65K draft head** (`--mtp` already loads it), then top-16 and the selector
-     walk (1 block).
-   - Capture it all in the HIP graph.
-5. **Adaptive window.** Choose 3-7 drafts per round from the drafter's top-1 probabilities, like `--spec-min-p`: stop
-   where the cumulative probability falls below a threshold. Tune the threshold on q4quick (code + prose), because the
-   target is the best of both columns in DFLASH.md.
-6. **Check and record.**
-   - Same tokens as without the drafter (greedy is exact by construction; compare with `q4quick.sh ref`).
-   - Draft acceptance against sim.py's numbers.
-   - `REPEATS=5 rdna3/q4ab.sh "dflash2" ...` into the running record.
-   - Then the 32K lengths and the VRAM at 128K / 256K context.
-
-Watch: the drafter's real cost per round (budget ~1.2 ms; if it is much more, start with fewer kernels: fuse the conv
-into the GEMV prologue). The ~1.6 ms per extra verify row is now worth more to cut, because DFlash2 uses wider windows.
+Details in [LOG.md](LOG.md) and [DFLASH.md](DFLASH.md).
 
 ## What to try next, most promising first
+
+0. **DFlash2 follow-ups** (each measured with `q4ab.sh`):
+   - **The ~4% prompt loss after the first request.** The read's GPU time was the same in a traced pair, and the
+     first prompt after a start is not slower. Look at what runs between the request and the read with the drafter
+     on: parking the previous conversation, and the waits before the read (`STRATA_TRACE=1`, `STRATA_PREFILL_TIMING=1`).
+   - **The drafter's own round, 1.45 ms:**
+     - gate / up GEMM at ~470 GB/s and the 65K draft head at ~520 GB/s, of ~900;
+     - ~90 launches with ~0.35 ms of gaps between them (fuse the small kernels, the five ring writes into one);
+     - profile with `rocprofv3 --kernel-trace` on `dflash2_parity`.
+   - **Several chats at once:** DFlash2 is off with `--batch` (one ring); MTP drafts there.
+   - **Q5_K_M with DFlash2:** the drafter takes ~730 MB that the expert cache uses now (8,320 slots, 99.6% hits). Measure
+     whether the faster drafts beat the lower hit rate.
 
 The measured budget of a Qwen4 decode round (2.43 tokens): **~10.8 ms** = ~6.7 ms of kernels running + ~2.7 ms for the
 ~900 kernel-to-kernel steps (~2.8 us each, measured in the engine with empty kernels) + ~1.4 ms of drafting. 300 tok/s
@@ -128,15 +119,7 @@ hyper-connection read 2 x 15 (~4.4), top-k + plan 11, expert gate/up 28 (~25), e
    could keep the bits and lose most of the FP64 work.
 5. **Small fusions, ~1% each:** SwiGLU into the expert down kernel's prologue, the combine into the next layer's
    hyper-connection staging, GDN conv + recurrence in one kernel, the draft step's separate hyper-connection reads.
-6. **A better draft: DFlash2 (measured, [DFLASH.md](DFLASH.md)).** The public 5-layer DFlash2 drafter yields 3.0-4.5 tokens a
-   round on code, against 2.47 for the MTP head; on English it yields 2.3-2.6, against 2.15. With the measured verify
-   cost (~1.6 ms a window row), that projects to code ~275-315 tok/s and English ~205. Build it in HIP:
-   - the five taps captured in verify;
-   - the context K/V ring;
-   - the drafter's 5 layers with Q8_0 weights;
-   - the existing 65K draft head;
-   - a per-round window length chosen from the drafter's confidence.
-   It is days of work. Retraining the MTP head instead gave Flash-Next only +0.7%.
+6. **A better draft: DFlash2.** Done 2026-12-05, the IQ4_XS default (above). What is left is item 0.
 7. **The structural step past ~250:** one persistent decode kernel per window (the GDN megakernel is the seed: it is
    exact and works on Qwen4 with Q8_0 GDN weights, but gained nothing alone - grid barriers cost about what launches do).
    Weeks of work; the only route I see toward 300.

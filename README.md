@@ -7,7 +7,7 @@ come from system RAM.
 
 | tok/s, one RX 7900 XTX | file size vs 24 GB VRAM | decode English 4K / 32K | decode code 4K / 32K | prompt reading, English 4K / 32K |
 |---|---|---|---|---|
-| **Qwen4-35B-A3B UD-IQ4_XS**, this engine | 20.5 GB, fits | **190 / 184** | **211 / 202** | **4,001 / 5,164** |
+| **Qwen4-35B-A3B UD-IQ4_XS**, this engine | 20.5 GB, fits | **196 / 193** | **255 / 228** | **3,828 / 4,946** |
 | **Qwen4-35B-A3B UD-Q5_K_M**, this engine | 27 GB, 81% of experts in VRAM | **155 / 144** | **167 / 162** | **3,604 / 4,877** |
 | **Qwen3.8-Flash-Next IQ3_S** (125B), this engine | 82 GB, 3-4x the VRAM | **138 / 124** | **158 / 152** | 1,904 / 3,594 |
 | *For comparison, llama.cpp v1.1.1 + MTP (same files, same card):* | | | | |
@@ -15,7 +15,9 @@ come from system RAM.
 | Qwen4-35B-A3B UD-Q5_K_M (`--n-cpu-moe 8`) | | 66 / 63 | 71 / 67 | 1,632 / 1,546 |
 
 Measured 2026-12-05 at the daily tune below, the median of 5 runs (llama.cpp: 3 on Q5_K_M), 256 output tokens,
-temperature 0 ([how](docs/rdna3-log/NEXT.md#test-a-change)). Short prompts on Qwen4 IQ4_XS decode at ~225-230 tok/s.
+temperature 0 ([how](docs/rdna3-log/NEXT.md#test-a-change)). Qwen4 IQ4_XS drafts with
+[DFlash2](docs/rdna3-log/DFLASH.md), a 5-layer drafter that guesses 7 tokens at once. It made code +13-21% and English
++3-5% over the MTP head, with prompts ~4% slower. Short prompts: code ~300-330 tok/s, prose ~220-225.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/rdna3-log/img/qwen4-q5km-dark.png">
@@ -89,6 +91,7 @@ flowchart LR
     G["Unsloth GGUF<br/>merged tensors, MTP inside"] --> C["tools/qwen4_strata_gguf.py<br/>split tensors byte-exactly"]
     C --> P["tools/iq_pack.py<br/>pack + BF16 small weights"]
     M["MTP GGUF (Q8_0)"] --> R["tools/qwen4_mtp_rt.py<br/>MTP runtime folder"]
+    D["DFlash2 drafter<br/>(safetensors)"] --> DP["tools/dflash2_pack.py<br/>Q8_0 drafter pack"]
   end
   subgraph src["one source tree"]
     S["kernels sized by<br/>core/geometry.hpp"] -->|STRATA_GEOMETRY=FLASH_NEXT| E1["engine/strata"]
@@ -96,6 +99,7 @@ flowchart LR
   end
   P --> E2
   R --> E2
+  DP --> E2
   E1 --> SV["serve/server.py<br/>OpenAI + Anthropic API"]
   E2 --> SV
 ```
@@ -110,9 +114,9 @@ hit VRAM.
 |---|---|---|---|
 | llama.cpp v1.1.1 + MTP, Q5_K_M (`--n-cpu-moe 8`) | 66 / 63 | 71 / 67 | 1,632 / 1,546 |
 | **this engine, Q5_K_M** | **155 / 144** | **167 / 162** | **3,604 / 4,877** |
-| this engine, IQ4_XS (fits in VRAM) | 190 / 184 | 211 / 202 | 4,001 / 5,164 |
+| this engine, IQ4_XS (fits in VRAM; DFlash2 drafts) | 196 / 193 | 255 / 228 | 3,828 / 4,946 |
 
-Q5_K_M has 0.9% lower perplexity than IQ4_XS (English -2.8%), at about 80% of its decode speed. Details, the split
+Q5_K_M has 0.9% lower perplexity than IQ4_XS (English -2.8%), at 65-80% of its decode speed (IQ4_XS drafts with DFlash2, Q5_K_M with the MTP head). Details, the split
 and how to reproduce it: [`docs/rdna3-log/Q5_K_M.md`](docs/rdna3-log/Q5_K_M.md).
 
 ## Is it correct?

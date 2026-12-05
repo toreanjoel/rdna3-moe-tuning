@@ -1,4 +1,5 @@
-// include/strata/core/dflash2.hpp - the DFlash2 drafter for Qwen3.8-Flash-Next on the GPU (CUDA and HIP).
+// include/strata/core/dflash2.hpp - the DFlash2 drafter on the GPU (CUDA and HIP): Qwen3.8-Flash-Next's, and Qwen4-35B-A3B's (2048 wide,
+// 16 / 2 heads, causal block attention, taps = the attention hyper-connection mix of layers 20 / 24 / 28 / 32 / 36; the pack says which).
 //
 // incoai/Qwen3.8-Flash-Next-DFlash2 (Apache-2.0) is a block drafter: 5 transformer layers of hidden 2560 that read the target's hidden
 // states (the mean of the 4 hyper-connection streams after layers 5, 15, 25, 35, 45) as context and, from the last accepted token plus
@@ -50,7 +51,10 @@ public:
     bool bind_raw(EmbedFn embed, const void* head_w, int head_type, int64_t head_rows, const std::vector<int32_t>& vocab, std::string& err);
 
     /// A new request: the ring is empty again.
-    void reset() { have_ctx_ = 0; }
+    void reset() { have_ctx_ = 0; floor_ = 0; }
+    /// Serve: the lowest position whose ring rows belong to the current sequence (rows below it are another conversation's, or
+    /// never written); the attention leaves them out.  reset() sets 0 (the CLI's ring is written from the prompt's window on).
+    void set_floor(int64_t pos) { floor_ = pos < 0 ? 0 : pos; }
     /// Context rows without a draft: `n` rows of taps (device, [n][5 * n_embd]) for positions pos0 ... pos0 + n - 1.
     bool context(const float* taps_dev, int64_t n, int64_t pos0, std::string& err);
     /// One round: the new context rows (n_new in 1..8: the committed window rows, taps device [n_new][5 * n_embd], positions pos0 ...),
@@ -65,6 +69,9 @@ public:
     int64_t n_draft_vocab() const { return n_dvocab_; }
     int n_embd() const { return N_; }
     const std::vector<int>& tap_layers() const { return taps_; }
+    /// Where the taps come from: false = the mean of the hc streams after each tapped layer (Flash-Next); true = the attention
+    /// hyper-connection mix read by layer id + 1 (Qwen4-35B-A3B: pack `cfg tap_point attn_mix_next`).
+    bool tap_attn_mix() const { return tap_attn_mix_; }
     cudaStream_t stream() const { return cs_; }
     /// Diagnostics (STRATA_DF2_DUMP): the final normalized block rows of the last draft(), host copy.
     bool debug_rows(std::vector<float>& rows, std::string& err);
@@ -79,7 +86,8 @@ private:
     const float* f32(const std::string& name) const { return reinterpret_cast<const float*>(blob_ + find(name).off); }
     /// planar Q8 matrices (1..3 of them, same input width) times the planar activations in xqp_ / xdp_ (ncols columns)
     void gemm(std::initializer_list<const char*> names, std::initializer_list<float*> outs, int ncols, cudaStream_t cs, const uint8_t* xq, const float* xd);
-    bool record_context(const float* taps, int n, cudaStream_t cs, std::string& err);
+    /// `pos`: the rows' positions on the device (default d_meta_[0..7], the captured round's; context() passes its own upload)
+    bool record_context(const float* taps, int n, cudaStream_t cs, std::string& err, const int32_t* pos = nullptr);
     bool record_block(cudaStream_t cs, std::string& err);
     bool capture(int n, const float* taps, std::string& err);
     bool alloc(std::string& err);
@@ -97,6 +105,11 @@ private:
     uint64_t vram_ = 0;
     int N_ = 2560, L_ = 5, NH_ = 32, NKV_ = 8, HD_ = 128, I_ = 7680, window_ = 2048, group_ = 16, rank_ = 256, mask_token_ = 0;
     float theta_ = 10000.0f, eps_ = 1e-6f;
+    int64_t floor_ = 0;          ///< set_floor
+    bool causal_ = false;        ///< block rows attend to block keys 0..i only (pack `cfg causal 1`: Qwen4's drafter)
+    bool tap_attn_mix_ = false;  ///< pack `cfg tap_point attn_mix_next`
+    /// the dynamic conv projection's row: 2 sides x 2 taps x (N_ / group_) groups (640 for Flash-Next, 512 for Qwen4)
+    int dyn_stride() const { return 4 * (N_ / group_); }
     std::vector<int> taps_;
     int64_t vocab_ = 0;
 
@@ -112,6 +125,9 @@ private:
     // device buffers
     int32_t* d_meta_ = nullptr;     ///< [0..7] context positions, [8..15] block positions, [16] anchor token, [17] anchor position, [24..31] block tokens
     int32_t* h_meta_ = nullptr;     ///< host staging of d_meta_ (mapped; m_meta_ is its device alias)
+    static constexpr int kCtxPos = 2048;   ///< context(): positions uploaded per sync (the prompt's whole window at once)
+    int32_t* d_ctxpos_ = nullptr;   ///< context(): the rows' positions on the device
+    int32_t* h_ctxpos_ = nullptr;   ///< and their pinned host staging
     int32_t* m_meta_ = nullptr;
     int32_t* h_out_ = nullptr;      ///< pinned: 7 draft tokens then 7 probabilities
     float* hp_out_ = nullptr;

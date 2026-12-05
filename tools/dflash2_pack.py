@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
-"""Pack the incoai DFlash2 drafter for Qwen3.8-Flash-Next (safetensors) into the engine's runtime file.
+"""Pack a DFlash2 drafter (safetensors) into the engine's runtime file.
 
-    python tools/dflash2_pack.py model.safetensors config.json out.pack [--bf16]
+    python tools/dflash2_pack.py model.safetensors config.json out.pack [--tap-point layer_out_mean|attn_mix_next]
+
+Drafters: incoai/Qwen3.8-Flash-Next-DFlash2 (taps: the mean of the hc streams after each target layer, block attention
+non-causal) and the Qwen4-35B-A3B one of Integral-Inference/Qwen4-35B-A3B-NVFP4 dflash2/ (taps: the attention
+hyper-connection mix read by layer id + 1 - qwengine's dflash_capture_tap - and causal block attention:
+`--tap-point attn_mix_next`; `cfg causal` comes from the config's is_causal).
 
 Format (little endian): "DF2P", u32 version (1), u32 index_len, a text index (padded with spaces so the data starts on a 4096 multiple), then
 the tensors, each 256-byte aligned at its offset (from the end of the index).  Index lines: "cfg <key> <value>", "t <name> <dtype> <rows>
@@ -80,7 +85,7 @@ def quant_q8_0(w):
     return out.tobytes()
 
 
-def pack(st_path, cfg_path, out_path, say=print):
+def pack(st_path, cfg_path, out_path, say=print, tap_point="layer_out_mean"):
     """Write the engine's runtime file for the drafter in `st_path` (+ its config.json). Returns the number of bytes written."""
     with open(cfg_path, encoding="utf-8") as fh:
         cfg = json.load(fh)
@@ -127,6 +132,10 @@ def pack(st_path, cfg_path, out_path, say=print):
         "mask_token": dc["mask_token_id"], "rank": dc["selector_rank"], "top_k": dc["selector_top_k"], "taps": dc["target_layer_ids"],
         "vocab": cfg["vocab_size"], "source": "incoai/Qwen3.8-Flash-Next-DFlash2 a22a1744",
     }
+    if tap_point != "layer_out_mean" or cfg.get("is_causal"):   # Flash-Next packs keep their exact old index
+        meta["source"] = cfg.get("_name_or_path") or "dflash2 (%d wide, %d layers)" % (cfg["hidden_size"], L)
+        meta["causal"] = 1 if cfg.get("is_causal") else 0
+        meta["tap_point"] = tap_point
     # offsets: relative to the end of the (padded) index; 256-byte aligned
     off = 0
     for t in tensors:
@@ -155,9 +164,15 @@ def pack(st_path, cfg_path, out_path, say=print):
 
 
 def main():
-    if len(sys.argv) < 4:
+    args = sys.argv[1:]
+    tap_point = "layer_out_mean"
+    if "--tap-point" in args:
+        i = args.index("--tap-point")
+        tap_point = args[i + 1]
+        del args[i:i + 2]
+    if len(args) < 3 or tap_point not in ("layer_out_mean", "attn_mix_next"):
         sys.exit(__doc__)
-    pack(*sys.argv[1:4])
+    pack(*args[:3], tap_point=tap_point)
 
 
 if __name__ == "__main__":

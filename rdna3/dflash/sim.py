@@ -157,18 +157,26 @@ class Drafter:
             h = g / (1 + np.exp(-g)) * u
             x = x + self.conv(h @ L["down"], proj, L["mc_b"], 1)
             n = rms(x, self.L[li + 1]["ln1"] if li < 4 else self.norm)
+        self.last_rows = n                                         # the 8 final normalized rows (the parity case's reference)
         hn = n[1:]                                                 # 7 mask rows
         logits = hn @ self.lm.T
         top = np.argpartition(-logits, 16, axis=1)[:, :16]
         topv = np.take_along_axis(logits, top, 1)
         order = np.argsort(-topv, axis=1, kind="stable")
         top, topv = np.take_along_axis(top, order, 1), np.take_along_axis(topv, order, 1)
+        vmap = getattr(self, "vmap", None)                         # a head over a vocabulary subset: column -> token id
+        if vmap is not None:
+            top = vmap[top]
         gp = hn @ self.sel                                         # (7, 256)
-        pred, drafts, plain = anchor, [], [int(t) for t in top[:, 0]]
+        pred, drafts, plain, probs = anchor, [], [int(t) for t in top[:, 0]], []
         for i in range(B - 1):
             sc = topv[i] + (self.pred_cb[pred] * gp[i]) @ self.succ_cb[top[i]].T
-            pred = int(top[i][int(np.argmax(sc))])
+            j = int(np.argmax(sc))
+            e = np.exp(sc - sc.max())
+            probs.append(float(e[j] / e.sum()))
+            pred = int(top[i][j])
             drafts.append(pred)
+        self.last_probs = probs
         return drafts, plain
 
 

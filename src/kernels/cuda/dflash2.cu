@@ -94,25 +94,32 @@ __global__ void copy_rows_kernel(const float* __restrict__ in, float* __restrict
     out[slot_mod > 0 ? ((size_t) (c / HD) * slot_mod + slot) * HD + c % HD : (size_t) slot * cols + c] = in[i];
 }
 
-// ---- attention.  grid (8 K/V heads, kDf2MaxChunks), 128 threads.  The 32 queries (4 heads x 8 rows) of a K/V head share each key tile;
+// ---- attention.  grid (nq / 4 "virtual" K/V heads, kDf2MaxChunks), 128 threads.  The 32 queries (4 query heads x 8 rows) of a virtual head
+// share each key tile.  A virtual head is 4 of the query heads of one real K/V head: Flash-Next (32 q, 8 kv) has one virtual head per real
+// one; Qwen4's drafter (16 q, 2 kv: 8 q per kv) two per real one (kv_div 2), so the tiling stays the measured one.  `causal`: block row i
+// sees block keys 0..i only (Qwen4's drafter); otherwise every block key (Flash-Next's);
 // S = Q K^T in 4 x 4 register tiles (64 threads), the online softmax per query, O += P V in 4 x 8 register tiles (128 threads).
 constexpr int AS = 132;   // smem row stride of the Q / K / V tiles (float4 aligned, conflict-free for the 4 x 4 tiles)
 constexpr int PS = 36;    // stride of the transposed probabilities P[key][query]
 __global__ void __launch_bounds__(128) attn_part_kernel(const float* __restrict__ q, const float* __restrict__ kring, const float* __restrict__ vring,
                                                        const float* __restrict__ kblk, const float* __restrict__ vblk,
-                                                       const int32_t* __restrict__ anchor_pos, int ring_slots, int window, float* __restrict__ part, int variant) {
+                                                       const int32_t* __restrict__ anchor_pos, int ring_slots, int window, float* __restrict__ part, int variant,
+                                                       int nq, int nkv, int kv_div, int causal, int chunk_keys,
+                                                       const int32_t* __restrict__ floor_pos) {
     __shared__ __align__(16) float Qs[32 * AS];
     __shared__ __align__(16) float Ks[32 * AS];   // the K tile, then the V tile
     __shared__ __align__(16) float Ps[32 * PS];
     __shared__ float Sc[32 * 33];
     __shared__ float m_s[32], l_s[32], corr_s[32];
-    const int kvh = blockIdx.x, chunk = blockIdx.y, tid = threadIdx.x;
+    const int vh = blockIdx.x, chunk = blockIdx.y, tid = threadIdx.x, nvh = gridDim.x;
+    const int kvh = vh / kv_div;   // the real K/V head
     const int s = *anchor_pos;
-    const int lo = s - (window - 1) > 0 ? s - (window - 1) : 0;
+    int lo = s - (window - 1) > 0 ? s - (window - 1) : 0;
+    if (floor_pos != nullptr && *floor_pos > lo) lo = min(*floor_pos, s);   // the ring holds nothing valid below the floor (serve: another conversation's rows)
     const int nctx = s - lo;
     const int nkeys = nctx + kDf2Rows;
-    const int k_begin = chunk * kDf2Chunk;
-    float* const pbase = part + (((size_t) chunk * kDf2Kv + kvh) * 32) * 130;
+    const int k_begin = chunk * chunk_keys;
+    float* const pbase = part + (((size_t) chunk * nvh + vh) * 32) * 130;
     if (k_begin >= nkeys) {
         for (int i = tid; i < 32 * 130; i += 128) pbase[i] = (i % 130 == 0) ? -INFINITY : 0.0f;
         return;
@@ -121,7 +128,7 @@ __global__ void __launch_bounds__(128) attn_part_kernel(const float* __restrict_
     for (int i = tid; i < 32 * HD / 4; i += 128) {   // Q: 32 queries x 128, float4
         const int a = i / (HD / 4), d4 = i % (HD / 4);
         const int row = a >> 2, g = a & 3;
-        float4 v = *reinterpret_cast<const float4*>(q + ((size_t) row * 32 + kvh * kDf2Gqa + g) * HD + d4 * 4);
+        float4 v = *reinterpret_cast<const float4*>(q + ((size_t) row * nq + vh * 4 + g) * HD + d4 * 4);
         v.x *= scale; v.y *= scale; v.z *= scale; v.w *= scale;
         *reinterpret_cast<float4*>(&Qs[a * AS + d4 * 4]) = v;
     }
@@ -132,7 +139,7 @@ __global__ void __launch_bounds__(128) attn_part_kernel(const float* __restrict_
 #pragma unroll
         for (int j = 0; j < 8; ++j) O[i][j] = 0.0f;
     const int qg_pv = tid >> 4, dg_pv = tid & 15;   // PV: queries qg*4 .. +3, dims dg*8 .. +7
-    const int k_end = min(k_begin + kDf2Chunk, nkeys);
+    const int k_end = min(k_begin + chunk_keys, nkeys);
     // a tile is 32 keys x 128 dims = 1024 float4: eight per thread, loaded into registers ahead of their use
     auto fetch = [&](int k0, float4 (&reg)[8], const float* ring, const float* blk) {
 #pragma unroll
@@ -140,7 +147,7 @@ __global__ void __launch_bounds__(128) attn_part_kernel(const float* __restrict_
             const int i = tid + u * 128, t = i / (HD / 4), d4 = i % (HD / 4), k = k0 + t;
             float4 v = make_float4(0.f, 0.f, 0.f, 0.f);
             if (k < nctx) v = *reinterpret_cast<const float4*>(ring + ((size_t) kvh * ring_slots + (lo + k) % ring_slots) * HD + d4 * 4);
-            else if (k < nkeys) v = *reinterpret_cast<const float4*>(blk + ((size_t) (k - nctx) * kDf2Kv + kvh) * HD + d4 * 4);
+            else if (k < nkeys) v = *reinterpret_cast<const float4*>(blk + ((size_t) (k - nctx) * nkv + kvh) * HD + d4 * 4);
             reg[u] = v;
         }
     };
@@ -185,6 +192,7 @@ __global__ void __launch_bounds__(128) attn_part_kernel(const float* __restrict_
                     const int qi = qg * 4 + i, t = kg * 4 + j, k = k0 + t, row = qi >> 2;
                     bool ok = k < nkeys;
                     if (ok && k < nctx) ok = (lo + k) > (s + row - window);   // s + row - j < window
+                    else if (ok && causal) ok = (k - nctx) <= row;              // block key k - nctx: rows 0..row only
                     Sc[qi * 33 + t] = ok ? acc[i][j] : -INFINITY;
                 }
         }
@@ -249,22 +257,22 @@ __global__ void __launch_bounds__(128) attn_part_kernel(const float* __restrict_
 
 __device__ __forceinline__ void quant_block(float v, int blk, int col, int K, int8_t* __restrict__ xq, float* __restrict__ xd);
 
-__global__ void attn_merge_kernel(const float* __restrict__ part, int8_t* __restrict__ xq, float* __restrict__ xd) {
-    const int a = blockIdx.x;                      // kvh * 32 + qi
-    const int kvh = a >> 5, qi = a & 31, d = threadIdx.x;
+__global__ void attn_merge_kernel(const float* __restrict__ part, int8_t* __restrict__ xq, float* __restrict__ xd, int nvh, int nchunks) {
+    const int a = blockIdx.x;                      // vh * 32 + qi
+    const int vh = a >> 5, qi = a & 31, d = threadIdx.x;
     float M = -INFINITY;
-    for (int c = 0; c < kDf2MaxChunks; ++c) M = fmaxf(M, part[(((size_t) c * kDf2Kv + kvh) * 32 + qi) * 130]);
+    for (int c = 0; c < nchunks; ++c) M = fmaxf(M, part[(((size_t) c * nvh + vh) * 32 + qi) * 130]);
     float L = 0.0f, o = 0.0f;
-    for (int c = 0; c < kDf2MaxChunks; ++c) {
-        const float* p = part + (((size_t) c * kDf2Kv + kvh) * 32 + qi) * 130;
+    for (int c = 0; c < nchunks; ++c) {
+        const float* p = part + (((size_t) c * nvh + vh) * 32 + qi) * 130;
         const float mc = p[0];
         const float w = (mc == -INFINITY) ? 0.0f : __expf(mc - M);
         L += p[1] * w;
         o = fmaf(p[2 + d], w, o);
     }
     const int row = qi >> 2, g = qi & 3;
-    // the output row `row`, head kvh * 4 + g, dims d: quant block (kvh * 4 + g) * 4 + d / 32 of the 4096-wide row
-    quant_block(L > 0.0f ? o / L : 0.0f, (kvh * kDf2Gqa + g) * (HD / 32) + (d >> 5), row, 32 * HD, xq, xd);
+    // the output row `row`, query head vh * 4 + g, dims d: quant block (vh * 4 + g) * 4 + d / 32 of the (nvh * 4 * 128)-wide row
+    quant_block(L > 0.0f ? o / L : 0.0f, (vh * 4 + g) * (HD / 32) + (d >> 5), row, nvh * 4 * HD, xq, xd);
 }
 
 // ---- Q8 GEMM for up to 8 activation columns (the drafter's matrices)
@@ -274,7 +282,7 @@ __global__ void attn_merge_kernel(const float* __restrict__ part, int8_t* __rest
 // (lane = block * 2 + half: one 16-byte load per row).  The fp16 block scales follow all the int8 of the matrix, in the same tile order (8 rows x 16
 // blocks = 256 bytes a step).  Activations: x_q (int8 [col][n_in]) and x_d (float [col][n_in / 32]); a column's 512 bytes of a step are contiguous.
 struct Df2Seg { const int8_t* q; const __half* d; float* y; int n_out; int row0; };
-struct Df2Segs { Df2Seg s[3]; int n; };
+struct Df2Segs { Df2Seg s[kDf2MaxSegs]; int n; };
 
 template <int WARPS, bool COMPUTE, int UNR = 2>
 __global__ void __launch_bounds__(WARPS * 32) gemm8_kernel(Df2Segs segs, const int8_t* __restrict__ xq, const float* __restrict__ xd, int n_in, int ncols) {
@@ -335,6 +343,74 @@ __global__ void __launch_bounds__(WARPS * 32) gemm8_kernel(Df2Segs segs, const i
             v += __shfl_xor_sync(0xffffffffu, v, 1);
             if (lane == 0 && c < ncols) sg.y[(size_t) c * sg.n_out + row0 + r] = v;
         }
+}
+
+// The split-K form (variants 10-12, the default on gfx11): a block is ONE 8-row group and its WARPS warps share the reduction axis (warp w takes
+// steps w, w + WARPS, ...), so a 512- or 2048-row matrix launches rows / 8 blocks instead of rows / 32: on the RX 7900 XTX the plain form left most
+// CUs idle on Qwen4's drafter (k / v 512 rows: 16 blocks, 72 GB/s).  The warps' sums meet in LDS.
+template <int WARPS>
+__global__ void __launch_bounds__(WARPS * 32) gemm8s_kernel(Df2Segs segs, const int8_t* __restrict__ xq, const float* __restrict__ xd, int n_in, int ncols) {
+    constexpr int R = 8;
+    __shared__ float red[WARPS][R * 8];
+    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    const int row_g = blockIdx.x * R;
+    int si = 0;
+    while (si + 1 < segs.n && row_g >= segs.s[si + 1].row0) ++si;
+    const Df2Seg sg = segs.s[si];
+    const int row0 = row_g - sg.row0;
+    const int nb = n_in / 32, steps = nb / 16;
+    const int4* wq = reinterpret_cast<const int4*>(sg.q + (size_t) row0 * n_in) + lane;
+    const __half* wd = sg.d + (size_t) row0 * nb + (lane >> 1);
+    const int4* xv = reinterpret_cast<const int4*>(xq) + lane;
+    float acc[R][8];
+#pragma unroll
+    for (int r = 0; r < R; ++r)
+#pragma unroll
+        for (int c = 0; c < 8; ++c) acc[r][c] = 0.0f;
+    for (int st = warp; st < steps; st += WARPS) {
+        int4 w[R];
+        float dw[R];
+#pragma unroll
+        for (int r = 0; r < R; ++r) {
+            w[r] = wq[(size_t) st * 256 + r * 32];
+            dw[r] = __half2float(wd[(size_t) st * 128 + r * 16]);
+        }
+        float xs[8];
+#pragma unroll
+        for (int c = 0; c < 8; ++c) xs[c] = xd[(size_t) c * nb + st * 16 + (lane >> 1)];
+#pragma unroll
+        for (int c = 0; c < 8; ++c) {
+            const int4 x = xv[(size_t) c * (n_in / 16) + st * 32];
+#pragma unroll
+            for (int r = 0; r < R; ++r) {
+                int isum = STRATA_DP4A(w[r].x, x.x, 0);
+                isum = STRATA_DP4A(w[r].y, x.y, isum);
+                isum = STRATA_DP4A(w[r].z, x.z, isum);
+                isum = STRATA_DP4A(w[r].w, x.w, isum);
+                acc[r][c] = fmaf(dw[r] * xs[c], (float) isum, acc[r][c]);
+            }
+        }
+    }
+#pragma unroll
+    for (int r = 0; r < R; ++r)
+#pragma unroll
+        for (int c = 0; c < 8; ++c) {
+            float v = acc[r][c];
+            v += __shfl_xor_sync(0xffffffffu, v, 16);
+            v += __shfl_xor_sync(0xffffffffu, v, 8);
+            v += __shfl_xor_sync(0xffffffffu, v, 4);
+            v += __shfl_xor_sync(0xffffffffu, v, 2);
+            v += __shfl_xor_sync(0xffffffffu, v, 1);
+            if (lane == 0) red[warp][r * 8 + c] = v;
+        }
+    __syncthreads();
+    if (threadIdx.x < R * 8) {
+        float v = 0.0f;
+#pragma unroll
+        for (int w = 0; w < WARPS; ++w) v += red[w][threadIdx.x];
+        const int r = threadIdx.x >> 3, c = threadIdx.x & 7;
+        if (c < ncols) sg.y[(size_t) c * sg.n_out + row0 + r] = v;
+    }
 }
 
 // quantize one 32-block of one row to the planar activation layout (a warp: lane = element)
@@ -629,6 +705,12 @@ __global__ void select_kernel(const float* __restrict__ hp, const float* __restr
     }
 }
 
+__global__ void tap_copy_kernel(const float* __restrict__ in, int64_t in_stride, float* __restrict__ out, int64_t out_stride, int64_t n) {
+    const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
+    const int r = blockIdx.y;
+    if (i < n) out[(size_t) r * out_stride + i] = in[(size_t) r * in_stride + i];
+}
+
 __global__ void tap_rows_kernel(const float* __restrict__ R, float* __restrict__ out, int64_t out_stride, int64_t n, int hc) {
     const int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x;
     const int r = blockIdx.y;
@@ -686,10 +768,22 @@ void df2_copy_rows(const float* in, float* out, const int32_t* pos, int slot_mod
 }
 
 void df2_attention(const float* q, const float* kring, const float* vring, const float* kblk, const float* vblk, const int32_t* anchor_pos,
-                   int ring_slots, int window, float* part, void* xq, float* xd, void* stream) {
-    attn_part_kernel<<<dim3(kDf2Kv, kDf2MaxChunks), 128, 0, (cudaStream_t) stream>>>(q, kring, vring, kblk, vblk, anchor_pos, ring_slots, window, part, g_attn_variant);
+                   int ring_slots, int window, float* part, void* xq, float* xd, void* stream, int n_q_heads, int n_kv_heads, bool causal,
+                   const int32_t* floor_pos) {
+    if (n_q_heads % 4 != 0 || n_kv_heads <= 0 || n_q_heads % n_kv_heads != 0 || (n_q_heads / n_kv_heads) % 4 != 0 || n_q_heads / 4 > kDf2MaxVHeads)
+        throw std::invalid_argument("df2_attention: query heads must be a multiple of 4 per K/V head, at most 4 * kDf2MaxVHeads");
+    const int nvh = n_q_heads / 4, kv_div = n_q_heads / n_kv_heads / 4;
+    // keys per block: 128 (Flash-Next's 8 virtual heads: 136 blocks); 64 with 4 or fewer virtual heads (Qwen4's drafter: 4 x 33 = 132 blocks
+    // instead of 68, the attention 42 -> ~22 us a layer on the RX 7900 XTX).  The partials fit the kDf2MaxChunks x kDf2MaxVHeads buffer either way.
+    static const int chunk_env = [] { const char* e = std::getenv("STRATA_DF2_ATTN_CHUNK"); return e ? std::atoi(e) : 0; }();
+    const int chunk_keys = chunk_env > 0 && chunk_env % 32 == 0 ? chunk_env : nvh <= 4 ? 64 : kDf2Chunk;
+    const int nchunks = chunk_keys == kDf2Chunk ? kDf2MaxChunks : (window - 1 + kDf2Rows + chunk_keys - 1) / chunk_keys;
+    if (nchunks * nvh > kDf2MaxChunks * kDf2MaxVHeads || (int64_t) nchunks * chunk_keys < window - 1 + kDf2Rows)
+        throw std::invalid_argument("df2_attention: the window needs more partials than the buffer holds");
+    attn_part_kernel<<<dim3(nvh, nchunks), 128, 0, (cudaStream_t) stream>>>(q, kring, vring, kblk, vblk, anchor_pos, ring_slots, window, part, g_attn_variant,
+                                                                             n_q_heads, n_kv_heads, kv_div, causal ? 1 : 0, chunk_keys, floor_pos);
     check("attn_part");
-    attn_merge_kernel<<<kDf2Kv * 32, HD, 0, (cudaStream_t) stream>>>(part, static_cast<int8_t*>(xq), xd);
+    attn_merge_kernel<<<nvh * 32, HD, 0, (cudaStream_t) stream>>>(part, static_cast<int8_t*>(xq), xd, nvh, nchunks);
     check("attn_merge");
 }
 
@@ -716,7 +810,7 @@ void df2_gemm_variant(int v) { g_gemm_variant = v; }
 void df2_attention_variant(int v) { g_attn_variant = v; }
 
 void df2_gemm(const Df2Mat* mats, int n, const void* xq, const float* xd, int n_in, int ncols, void* stream) {
-    if (n < 1 || n > 3 || n_in % 512 != 0 || ncols < 1 || ncols > 8) throw std::invalid_argument("df2_gemm: unsupported shape");
+    if (n < 1 || n > kDf2MaxSegs || n_in % 512 != 0 || ncols < 1 || ncols > 8) throw std::invalid_argument("df2_gemm: unsupported shape");
     Df2Segs segs;
     int rows = 0;
     for (int i = 0; i < n; ++i) {
@@ -728,8 +822,17 @@ void df2_gemm(const Df2Mat* mats, int n, const void* xq, const float* xd, int n_
     segs.n = n;
     const int8_t* xqp = static_cast<const int8_t*>(xq);
     cudaStream_t st = (cudaStream_t) stream;
-    const int variant = g_gemm_variant != 0 ? g_gemm_variant : (rows % 32 == 0 ? 1 : 2);
+    int variant = g_gemm_variant != 0 ? g_gemm_variant : (rows % 32 == 0 ? 1 : 2);
+#if defined(STRATA_USE_HIP)
+    // per shape, from dflash2_gemm_bench on gfx1100 (Qwen4's drafter, 8 columns): gate+up (12288 rows) the plain form with 4 warps (48 us; split-K
+    // 60); a long reduction (down 6144, fc 10240) or a short matrix (k / v 512 rows) split-K with 4 warps (down 49 -> 29 us, fc 80 -> 38, kv 17 -> 8.6);
+    // q / o (2048-2560 rows of 2048) split-K with 2 warps (o 18 -> 14 us)
+    if (g_gemm_variant == 0) variant = rows >= 8192 ? 7 : (n_in >= 4096 || rows <= 1024) ? 10 : 12;
+#endif
     switch (variant) {
+        case 10: gemm8s_kernel<4><<<rows / 8, 128, 0, st>>>(segs, xqp, xd, n_in, ncols); break;
+        case 11: gemm8s_kernel<8><<<rows / 8, 256, 0, st>>>(segs, xqp, xd, n_in, ncols); break;
+        case 12: gemm8s_kernel<2><<<rows / 8, 64, 0, st>>>(segs, xqp, xd, n_in, ncols); break;
         case 3: gemm8_kernel<2, false><<<rows / 16, 64, 0, st>>>(segs, xqp, xd, n_in, ncols); break;
         case 4: gemm8_kernel<1, true, 2><<<rows / 8, 32, 0, st>>>(segs, xqp, xd, n_in, ncols); break;
         case 5: gemm8_kernel<2, true, 1><<<rows / 16, 64, 0, st>>>(segs, xqp, xd, n_in, ncols); break;
@@ -784,6 +887,12 @@ void df2_select(const float* hp, const float* unary, const int32_t* tok, const u
     if (rank != 256) throw std::invalid_argument("df2_select: the selector rank must be 256");
     select_kernel<<<1, 256, 0, (cudaStream_t) stream>>>(hp, unary, tok, pred_cb, succ_cb, rank, rows, anchor_tok, out_tok, out_prob);
     check("select");
+}
+
+void df2_tap_copy(const float* in, int64_t in_stride, float* out, int64_t out_stride, int rows, int64_t n_embd, void* stream) {
+    if (rows <= 0) return;
+    tap_copy_kernel<<<dim3((unsigned) ((n_embd + 255) / 256), (unsigned) rows), 256, 0, (cudaStream_t) stream>>>(in, in_stride, out, out_stride, n_embd);
+    check("tap_copy");
 }
 
 void df2_tap_rows(const float* R, float* out, int64_t out_stride, int64_t n_embd, int hc, int rows, void* stream) {

@@ -128,3 +128,52 @@ Quality (QUALITY.md test, perplexity): Q5_K_M 6.280 against IQ4_XS 6.337 in this
 - **Charts:** `plot.py` groups runs by model and quant. The Q5_K_M llama.cpp runs had reused the IQ4_XS labels, so the
   old `compare-qwen4-35b-a3b.png` showed Q5_K_M llama.cpp numbers as the IQ4_XS baseline. It now writes
   `compare-` and `progress-<model>-<quant>-{light,dark}.png` in the record style.
+
+## Qwen4: DFlash2 drafts in the engine, now the IQ4_XS default, 2026-12-05 ([DFLASH.md](DFLASH.md))
+
+Upstream Strata's DFlash2 drafter (written for Flash-Next, CLI only) ported to Qwen4's drafter and served:
+
+- **What changed:**
+  - The pack tool takes Qwen4's drafter (`--tap-point attn_mix_next`; the causal flag comes from its config).
+  - The kernels take 16 query / 2 K/V heads and causal block attention.
+  - The taps are the attention hyper-connection mix of layers 20 / 24 / 28 / 32 / 36, in the verifier and the prompt
+    path.
+  - `--draft dflash2` now runs under `--serve`, one conversation at a time. Its 2K context ring carries over to the
+    next turn of the same chat; positions are kept only when a hash of the tokens up to them matches, so another
+    conversation's rows are masked.
+  - The window per round comes from the existing cost-aware rule (`STRATA_SPEC_COST`, on with DFlash2). It uses
+    acceptance learned per probability and the measured round cost per width.
+- **Drafter speed, per round:** 1.85 -> 1.45 ms.
+  - Split-K Q8 GEMMs for the small matrices: k / v 17 -> 8.6 us, down 49 -> 29 us, fc 80 -> 38 us.
+  - One launch for all five layers' context K/V.
+  - 64-key attention chunks: 132 blocks instead of 68.
+  - The prompt's 2K context in one pass, with one wait instead of 256.
+- **Checks:**
+  - Against the numpy reference on real taps: 7 of 7 drafts equal, final rows cos >= 0.9997.
+  - With the drafter off: Qwen4 gives the same tokens as the reference, and Flash-Next's log-probabilities are
+    byte-identical (4,995 positions).
+
+| run (5 repeats) | English 4K / 32K | code 4K / 32K | prompt 4K / 32K | decision |
+|---|---|---|---|---|
+| MTP drafts, window 3 (production until now, same session) | 190 / 184 | 211 / 202 | 3,998 / 5,153 | baseline |
+| DFlash2, window up to 6, first build | 197 / 194 | 251 / 228 | 3,784 / 4,921 | - |
+| DFlash2, window up to 6 (one context wait, no MTP prompt K/V) | 196 / 202 | 250 / 227 | 3,834 / 4,936 | - |
+| DFlash2, window up to 8 | 190 / 194 | 249 / 226 | 3,964 / 4,931 | rejected (English) |
+| **DFlash2, window up to 6, the default config** | **196 / 193** | **255 / 228** | 3,828 / 4,946 | **adopted** |
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/dflash2-engine-dark.png">
+  <img src="img/dflash2-engine-light.png" alt="Qwen4-35B-A3B IQ4_XS decode and prompt speed: llama.cpp + MTP, this engine with MTP drafts, this engine with DFlash2 drafts">
+</picture>
+
+- **Decode:** code +21% at 4K and +13% at 32K; English +3% / +5%. Short prompts in the CLI quick test (single runs): code 304-333, prose 218-226 (MTP: 247 / 222).
+- **Prompt processing:** about 4% lower.
+  - The first prompt after a start is as fast as before (5,281 vs 5,278 at 32K). Every later one is 4.1% slower
+    (4,940 vs 5,150).
+  - It is not the drafter's prompt work (20 ms a request), the window width (MTP at window 6 shows no loss) or heat
+    (same at 50 and 64 C).
+  - The read itself took the same GPU time in one traced pair. The rest is around it (parking the previous
+    conversation, the wait before the read): open, in NEXT.md.
+- **Window rule:** a fixed probability cut (`--spec-min-p` or `--draft-conf`) left English below MTP in the quick loop.
+  The cost-aware rule beat MTP on both kinds of text.
+- **Off switch:** `XARGS="--draft mtp --spec 3"`. Without the pack, `run.py` falls back to that by itself.

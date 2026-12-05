@@ -1,4 +1,4 @@
-// include/strata/kernels/dflash2.hpp - the small kernels of the DFlash2 drafter (core/dflash2.hpp) for Qwen3.8-Flash-Next.
+// include/strata/kernels/dflash2.hpp - the small kernels of the DFlash2 drafter (core/dflash2.hpp): Qwen3.8-Flash-Next's and Qwen4-35B-A3B's.
 //
 // The drafter's matrices run through the engine's multi-column MMVQ (native_q8_0_mmvq); what is here is everything between
 // them: the grouped dynamic 2-tap convolution, the per-head RMS norm + rotary rotation, the windowed non-causal attention over a
@@ -11,8 +11,10 @@
 namespace strata::kernels {
 
 constexpr int kDf2Rows = 8;            ///< block rows (the anchor + 7 masks) and the most context rows one update takes
-constexpr int kDf2Kv = 8;              ///< K/V heads
-constexpr int kDf2Gqa = 4;             ///< query heads per K/V head
+constexpr int kDf2Kv = 8;              ///< K/V heads of the Flash-Next drafter (the defaults below)
+constexpr int kDf2Gqa = 4;             ///< query heads per K/V head of the Flash-Next drafter
+constexpr int kDf2MaxSegs = 10;        ///< matrices one df2_gemm launch takes (the context's k / v of five layers)
+constexpr int kDf2MaxVHeads = 8;       ///< the attention's blocks per chunk: query heads / 4 (the `part` buffer is sized for this many)
 constexpr int kDf2Hd = 128;            ///< head dim
 constexpr int kDf2Chunk = 128;         ///< keys per attention block
 constexpr int kDf2MaxChunks = 17;      ///< ceil((2047 context keys + 8 block keys) / kDf2Chunk)
@@ -37,12 +39,15 @@ void df2_norm_rope(const float* in, int in_stride, const float* gamma, const int
 /// out[slot(r)][c] = in[r][c], slot as above (the value half of the ring write).
 void df2_copy_rows(const float* in, float* out, const int32_t* pos, int slot_mod, int rows, int cols, void* stream);
 
-/// Attention of the block's 8 query rows (q: [8][32][128], already normed and rotated) over the context ring (kring, vring:
-/// head-major [8][ring_slots][128]) and the block's own keys (kblk, vblk: [8][8][128]).  Row i at position s + i sees context position j when
-/// s + i - j < window (j in [max(0, s - window + 1), s - 1], slot j % ring_slots) and every block key.  `s` is read from *anchor_pos
-/// on the device.  Partials in `part` ([kDf2MaxChunks][8][32][130] floats) are combined and the 8 output rows (4096 wide) written planar-quantized to xq / xd.
+/// Attention of the block's 8 query rows (q: [8][n_q_heads][128], already normed and rotated) over the context ring (kring, vring:
+/// head-major [n_kv_heads][ring_slots][128]) and the block's own keys (kblk, vblk: [8][n_kv_heads][128]).  Row i at position s + i sees context
+/// position j when s + i - j < window (j in [max(0, s - window + 1), s - 1], slot j % ring_slots) and every block key (`causal`: block keys
+/// 0..i only).  `s` is read from *anchor_pos on the device.  Partials in `part` ([kDf2MaxChunks][kDf2MaxVHeads][32][130] floats) are combined
+/// and the 8 output rows (n_q_heads * 128 wide) written planar-quantized to xq / xd.  Defaults: the Flash-Next drafter (32 / 8, non-causal);
+/// Qwen4-35B-A3B's is 16 / 2, causal.  n_q_heads / n_kv_heads must be a multiple of 4.
 void df2_attention(const float* q, const float* kring, const float* vring, const float* kblk, const float* vblk, const int32_t* anchor_pos,
-                   int ring_slots, int window, float* part, void* xq, float* xd, void* stream);
+                   int ring_slots, int window, float* part, void* xq, float* xd, void* stream, int n_q_heads = 32, int n_kv_heads = 8,
+                   bool causal = false, const int32_t* floor_pos = nullptr);   ///< floor_pos (device): no context key below this position
 
 /// The Q8 GEMM the drafter's matrices run on.  A weight matrix is TILED (see the layout note in dflash2.cu; df2_q8_tile makes it from GGUF Q8_0 blocks):
 /// the int8 plane at `w` (n_out * n_in bytes) then the fp16 scale plane.  Activations are planar (df2_quant_rows and the fused quantizers below):
@@ -91,6 +96,9 @@ void df2_select(const float* hp, const float* unary, const int32_t* tok, const u
 /// `inj_stride`, out rows `out_stride`.
 void df2_tap_gr(const float* R, int64_t R_stride, const float* bo, int64_t bo_stride, const float* inject, int64_t inj_stride, float* out, int64_t out_stride,
                 int rows, int64_t n_embd, int hc, void* stream);
+
+/// Qwen4's tap: out[r * out_stride + i] = in[r * in_stride + i] for i < n_embd (the attention hyper-connection mix of a layer, `mixed`).
+void df2_tap_copy(const float* in, int64_t in_stride, float* out, int64_t out_stride, int rows, int64_t n_embd, void* stream);
 
 /// out[r][:n_embd] = the mean of the hc streams of row r of R ([rows][hc][n_embd]) written to out + r * out_stride (a tap slot).
 void df2_tap_rows(const float* R, float* out, int64_t out_stride, int64_t n_embd, int hc, int rows, void* stream);
