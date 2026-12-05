@@ -52,6 +52,7 @@
 //     comparisons and that is the right trade here: n = 512, every comparison is independent, and the old
 //     version was O(k*n) with a serial `exp` inside.
 #include "strata/kernels/router_top10.hpp"
+#include "resident_plan_dev.cuh"
 
 #include <cuda_runtime.h>
 
@@ -280,8 +281,8 @@ __global__ void __launch_bounds__(64) router_top10_wave_kernel(const float* __re
 // checks it on 65,536 rows with ties, near-ties, NaN rows and the forced serial path). STRATA_HIP_ROUTER_OLD=1: the
 // kernel above.
 template <bool FORCE_SERIAL>
-__global__ void router_top10_fast_kernel(const float* __restrict__ logits, int n_tokens, int n_expert, int k,
-                                         int* __restrict__ ids, float* __restrict__ weights) {
+__device__ __forceinline__ void router_top10_fast_body(const float* __restrict__ logits, int n_tokens, int n_expert, int k,
+                                                       int* __restrict__ ids, float* __restrict__ weights) {
     extern __shared__ unsigned char s_raw[];
     const size_t taken_bytes = ((size_t) n_expert + 15u) & ~(size_t) 15u;
     double* s_ex = (double*) (s_raw + taken_bytes);
@@ -332,7 +333,7 @@ __global__ void router_top10_fast_kernel(const float* __restrict__ logits, int n
         __syncthreads();
         inv = s_inv;
     }
-    if (warp != 0) return;
+    if (warp != 0) return;   // (router_topk_plan_kernel's other warps go on to its barrier: nothing below touches them)
     // wave 0: lane holds experts lane + 32 j; p is router_top10_kernel's expression
     constexpr int PER = 16;
     float pv[PER];
@@ -382,6 +383,31 @@ __global__ void router_top10_fast_kernel(const float* __restrict__ logits, int n
     }
 }
 
+template <bool FORCE_SERIAL>
+__global__ void router_top10_fast_kernel(const float* __restrict__ logits, int n_tokens, int n_expert, int k,
+                                         int* __restrict__ ids, float* __restrict__ weights) {
+    router_top10_fast_body<FORCE_SERIAL>(logits, n_tokens, n_expert, k, ids, weights);
+}
+// rdna3 fork (STRATA_ROUTE_PLAN=1): the window's top-k and the all-resident plan in ONE launch.  Block t is
+// router_top10_fast_kernel's block t (the same body: the same ids and weights); each block then takes a ticket, and the
+// last block runs resident_plan_dev on the finished ids - the plan resident_plan_kernel builds from them - and resets
+// the counter for the next replay.  Saves a launch a layer (~6 us on gfx1100).
+__device__ unsigned int g_route_plan_ticket = 0;
+template <bool FORCE_SERIAL>
+__global__ void router_topk_plan_kernel(const float* __restrict__ logits, int n_tokens, int n_expert, int k,
+                                        int* __restrict__ ids, float* __restrict__ weights, RoutePlanArgs pa) {
+    router_top10_fast_body<FORCE_SERIAL>(logits, n_tokens, n_expert, k, ids, weights);
+    __shared__ bool s_last;
+    __threadfence();                       // this block's ids and weights, before its ticket
+    __syncthreads();
+    if (threadIdx.x == 0) s_last = atomicAdd(&g_route_plan_ticket, 1u) == gridDim.x - 1;
+    __syncthreads();
+    if (!s_last) return;
+    __threadfence();                       // every block's ids, before the plan reads them
+    resident_plan_dev(ids, pa.n_entries, k, pa.res, n_expert, pa.cache_base, pa.slot_off, pa.blob, pa.plan, pa.capx,
+                      nullptr, 0, pa.plan_err, false);
+    if (threadIdx.x == 0) g_route_plan_ticket = 0;
+}
 void launch_generic(const float* logits, int n_tokens, int n_expert, int k, int* ids, float* weights, void* stream,
                     int mode) {   // mode 0: router_top10_kernel, 1: the HIP fast kernel, 2: the fast kernel's serial path
     int threads = n_expert < RT_MAX_THREADS ? n_expert : RT_MAX_THREADS;
@@ -494,4 +520,28 @@ void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* i
     }
 }
 
+
+// the window's top-k + the all-resident plan (router_topk_plan_kernel); false where the fast kernel would not run (the
+// caller then launches router_top10 and resident_plan as before)
+bool router_topk_resident_plan(const float* logits, int n_tokens, int n_expert, int k, int* ids, float* weights,
+                               const RoutePlanArgs& pa, void* stream) {
+#if defined(__HIPCC__) && !defined(STRATA_HIP_GFX906)
+    static const bool old = std::getenv("STRATA_HIP_ROUTER_OLD") != nullptr;
+    int threads = n_expert < RT_MAX_THREADS ? n_expert : RT_MAX_THREADS;
+    threads = (threads + 31) & ~31;
+    if (old || n_tokens < 1 || n_expert <= 64 || n_expert > 512 || k < 1 || k > 32 || threads < kResidentPlanMax ||
+        pa.n_entries != n_tokens * k || pa.n_entries > kResidentPlanMax)
+        return false;
+    const size_t taken_bytes = ((size_t) n_expert + 15u) & ~(size_t) 15u;
+    const size_t smem = taken_bytes + (size_t) n_expert * sizeof(double) + (size_t) n_expert * sizeof(float);
+    router_topk_plan_kernel<false><<<(unsigned) n_tokens, threads, smem, (cudaStream_t) stream>>>(logits, n_tokens, n_expert, k,
+                                                                                                 ids, weights, pa);
+    const cudaError_t e = cudaGetLastError();
+    if (e != cudaSuccess) { std::fprintf(stderr, "router_topk_resident_plan: %s\n", cudaGetErrorString(e)); std::exit(1); }
+    return true;
+#else
+    (void) logits; (void) n_tokens; (void) n_expert; (void) k; (void) ids; (void) weights; (void) pa; (void) stream;
+    return false;
+#endif
+}
 }  // namespace strata::kernels

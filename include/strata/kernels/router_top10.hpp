@@ -14,6 +14,21 @@ namespace strata::kernels {
 
 // `stream` may be null, in which case the call synchronises before returning.  `ids` is (n_tokens, k) int32 and
 // `weights` is (n_tokens, k) f32, both device pointers.  k must be <= 64.
+/// rdna3 fork: the all-resident verify plan's inputs (resident_plan's arguments without skip / ring)
+struct RoutePlanArgs {
+    int n_entries = 0;                       ///< n_tokens * k
+    const int32_t* res = nullptr;            ///< this layer's residency table (expert -> slot)
+    const uint8_t* cache_base = nullptr;
+    const unsigned long long* slot_off = nullptr;
+    long long blob = 0;
+    int32_t* plan = nullptr;
+    long long capx = 0;
+    volatile uint32_t* plan_err = nullptr;
+};
+/// STRATA_ROUTE_PLAN=1: router_top10 (the HIP fast kernel) and resident_plan in one launch, bitwise the two
+/// (router_topk_plan_kernel); false when it does not apply - the caller launches the two.
+bool router_topk_resident_plan(const float* logits, int n_tokens, int n_expert, int k, int* ids, float* weights,
+                               const RoutePlanArgs& pa, void* stream);
 void router_top10(const float* logits, int n_tokens, int n_expert, int k, int* ids, float* weights,
                   void* stream);
 

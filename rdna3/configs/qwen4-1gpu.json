@@ -23,9 +23,9 @@
   "--prefill",
   "auto",
   "--spec",
-  "4",
+  "3",
   "--spec-min-p",
-  "0.5",
+  "0.4",
   "--mtp",
   "@DATA@/mtp/qwen4-35b/rt-q8_0",
   "--mtp-hnorm",
@@ -62,7 +62,8 @@
   "STRATA_QSA_IDX_PAIR": "1",
   "STRATA_RDNA_PAIR": "1",
   "STRATA_GR_TAIL": "1",
-  "STRATA_NORM_ROPE": "1"
+  "STRATA_NORM_ROPE": "1",
+  "STRATA_ROUTE_PLAN": "1"
  },
  "sampling": {
   "temperature": 0.7,

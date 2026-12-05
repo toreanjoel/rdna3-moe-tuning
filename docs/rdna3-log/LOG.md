@@ -26,8 +26,11 @@ table come from `plot.py` (`img/`, `TABLE.md`). Run-to-run noise on this box: ab
 | `STRATA_RDNA_KQ_ALL=1` (pair qkv + z at every window size) | quick loop -2.7% prose | rejected (not exact, slower) |
 | hyper-connection kernel occupancy hint `STRATA_GR_WPE` 4 / 16 (default 8) | +-0 | no effect |
 | concurrent chats, `--batch 4/8 --batch-mtp` or `--batch 8` (`rdna3/xconc.py`) | 1 chat 223, 2 chats 223 total, 4 chats 237-245 total, 8 chats 243-247 total | not a path past 300: a window holds ~8 rows either way, and a full 8-row window costs about what a single chat's MTP windows do |
+| **+ fused top-k + resident plan** (`STRATA_ROUTE_PLAN=1`: router_topk_plan_kernel, the last block builds the plan; exact) | 181 / 182 | 211 / 193 | 5,525 | **adopted** (5 reps, +0.4..1.3%) |
+| draft profile (`STRATA_MTP_PROFILE`): first draft 0.61 ms, each further step 0.52 ms (head GEMV over 65K tokens 0.12-0.15, at bandwidth) | | | | nothing grossly slow: smaller draft vocabulary (zh60k) +-0 |
+| **`--spec 3 --spec-min-p 0.4`** (was 4 / 0.5; re-tuned for the faster rounds) | **188 / 181** | **209 / 201** | 5,518 | **adopted** (5 reps, +1.7% mean) |
 
-**Where this leaves single-chat decode (2026-12-05):** 180 / 179 English, 208 / 192 code on the 4K / 32K benchmark,
+**Where this leaves single-chat decode (2026-12-05):** 188 / 181 English, 209 / 201 code on the 4K / 32K benchmark,
 ~225-230 on short prompts (`xconc.py`, N=1). Batched requests plateau at ~245 tokens/s in total, so this engine's verify
 window - not the drafting - is the ceiling: ~9 ms fixed per window + ~1.3 ms per row. Past it needs the window itself
 cheaper: the hyper-connection read (2.3 ms a window, ~6x its data), the Q5_K GDN projections (~2x), and fewer dependent

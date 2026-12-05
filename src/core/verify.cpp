@@ -2161,6 +2161,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         // move into the combine, gate + up share one launch (all bitwise; resident combine path, 2-8 rows only)
         const WeightRef* w_sgi = (lfuse_on(n) || cfuse_on(n)) && g_lfuse_gate() ? v.get("ffn_gate_inp_shexp.weight") : nullptr;
         bool sg_ready = false;
+        bool plan_fused = false;   // rdna3 fork STRATA_ROUTE_PLAN: the resident plan was built with the top-k
         // STRATA_ROUTE_PUBLISH=1: the top-10 and the doorbell publish in one launch (the path doorbell_publish_res takes)
         static const bool g_rpub = [] { const char* v = std::getenv("STRATA_ROUTE_PUBLISH"); return v != nullptr && v[0] == '1'; }();
         const bool rpub_base = g_rpub && dec_batch && n > 1 && n <= 8 && w_router != nullptr && native_router_enabled() &&
@@ -2222,7 +2223,16 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 bf16_gemv_fp32_mmvf_multi_aux(mixed_ + tb * N, N, (const uint16_t*) w_router->data, logits_ + tb * NE, NE, N,
                                               NE, n, (const uint16_t*) w_sgi->data, sh_g_ + tb, 1, cs)) {
                 sg_ready = true;
-                router_top10(logits_ + tb * NE, n, (int) NE, (int) K, ids_ + tb * K, w_ + tb * K, cs);
+                // rdna3 fork STRATA_ROUTE_PLAN=1: the top-k and the all-resident plan in one launch (bitwise the two)
+                static const bool g_route_plan = [] { const char* v = std::getenv("STRATA_ROUTE_PLAN"); return v != nullptr && v[0] == '1'; }();
+                strata::kernels::RoutePlanArgs pa;
+                pa.n_entries = n * (int) K; pa.res = hits_.d_res != nullptr ? hits_.d_res + l * g.n_expert : nullptr;
+                pa.cache_base = hits_.cache_base; pa.slot_off = slot_off_d_; pa.blob = (long long) hits_.blob;
+                pa.plan = plan_ + (size_t) grp * (size_t) (plan_i32_ + 16); pa.capx = (long long) max_t_ * K; pa.plan_err = m_plan_err_;
+                plan_fused = g_route_plan && ar_on() && !device_plan_ && pa.res != nullptr &&
+                             strata::kernels::router_topk_resident_plan(logits_ + tb * NE, n, (int) NE, (int) K, ids_ + tb * K,
+                                                                        w_ + tb * K, pa, cs);
+                if (!plan_fused) router_top10(logits_ + tb * NE, n, (int) NE, (int) K, ids_ + tb * K, w_ + tb * K, cs);
             } else
 #endif
             if (!moe_route_window(wt, g, l, K, ss.moe, mixed_ + tb * N, logits_ + tb * NE, ids_ + tb * K, w_ + tb * K, n,
@@ -2258,6 +2268,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 cudaStreamWaitEvent(sh_cs_, ev_fork_, 0);
             }
         } else if (ar_on()) {
+            if (!plan_fused)   // (STRATA_ROUTE_PLAN: built with the top-k above)
             resident_plan(ids_ + tb * K, n * (int) K, (int) K, hits_.d_res + l * g.n_expert, (int) g.n_expert,
                           hits_.cache_base, slot_off_d_, (long long) hits_.blob,
                           plan_ + (size_t) grp * (size_t) (plan_i32_ + 16), (long long) max_t_ * K, nullptr, 0, cs, m_plan_err_);
