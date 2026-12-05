@@ -177,3 +177,38 @@ Upstream Strata's DFlash2 drafter (written for Flash-Next, CLI only) ported to Q
 - **Window rule:** a fixed probability cut (`--spec-min-p` or `--draft-conf`) left English below MTP in the quick loop.
   The cost-aware rule beat MTP on both kinds of text.
 - **Off switch:** `XARGS="--draft mtp --spec 3"`. Without the pack, `run.py` falls back to that by itself.
+
+## Qwen4: toward 500 tok/s, step 1: what a round costs by width, and the 8-row fault, 2026-12-05
+
+The research plan ([`reports/`](../../../reports/) outside the repo; summary in NEXT.md) asks first where a round's time goes.
+Two new tools measure it: `rdna3/q4ktime.sh WIDTH` (a rocprofv3 trace with every window forced to one width, then each
+kernel's time per round) and `claude_bench q4` (the Qwen4 decode GEMVs at widths 1-8).
+
+**A round by width** (CLI, code prompt, DFlash2, `STRATA_SPEC_T_CYCLE=1,...,8`; ms a round, drafting included):
+
+| rows | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|---|---|---|---|---|---|---|---|
+| before | 9.31 | 9.99 | 11.29 | 12.08 | 13.38 | 14.47 | 16.18 | 18.96 |
+| after the fix below | 9.30 | 9.97 | 11.26 | 12.05 | 13.35 | 14.44 | 16.16 | **17.39** |
+| distinct experts a layer | 8 | 12.4 | 16.5 | 19.4 | 23.7 | 26.2 | 29.3 | 33.1 |
+
+- **The fixed part is the largest:** one row costs 9.3 ms against a memory floor near 3 ms.
+- **Each added row costs ~1.15 ms**, of which the expert kernels take ~0.57 ms (about 2.5 times their new bytes).
+- **Neighbouring tokens share experts:** 8 rows read 33 distinct experts a layer, not the 57 of unrelated tokens.
+  Each added row brings ~3.5 new ones.
+- **At 1 row** (`q4ktime.sh 1`): 1,043 kernels a round, GPU busy 7.9 ms, 3.5 ms idle between kernels (rocprofv3
+  adds ~1 us a kernel). Largest: generic GEMVs 1.0 ms (110 launches), hyper-connection reads 0.82 ms, small GEMVs
+  0.67 ms (137 launches), expert gate/up + down 1.08 ms, head 0.42 ms, drafter ~1.1 ms, router 0.35 ms.
+
+**The 8-row fault:** the RDNA GEMV kernels unrolled their superblock loop twice at 8 columns, and the compiler then
+fitted the 8-column body into fewer registers than the 7-column one. The Q6_K head took 1,913 us at 8 columns against
+885 at 7. Unrolling once at 8 columns: 890 us; Q5_K qkv 46.6 -> 39.2 us. Capping the occupancy instead
+(`amdgpu_waves_per_eu`) changed nothing. Same arithmetic in the same order: the same tokens (512 of 512, code and prose,
+every width), and Flash-Next's log-probabilities byte-identical (4,995 positions).
+
+| run (5 repeats) | English 4K / 32K | code 4K / 32K | prompt 4K / 32K | decision |
+|---|---|---|---|---|
+| DFlash2, window up to 6 (the default) | 196 / 193 | 255 / 228 | 3,828 / 4,946 | baseline |
+| DFlash2, window up to 8, after the fix | 197 / 198 | 250 / 227 | 3,957 / 4,944 | not adopted (noise) |
+
+The fix stays (8 rows now cost what the slope predicts); the window stays at 6 until rows get cheaper.

@@ -151,6 +151,37 @@ int main(int argc, char** argv) {
             for (void* p : w) cudaFree(p);
         }
     }
+    if (which == "q4") {   // Qwen4-35B-A3B decode GEMVs, the RDNA kernels at every verify width 1-8 (vs the native kernel)
+        struct S { int type; int nin, nout; const char* name; };
+        const S shapes[] = {{13, 2048, 8192, "Q5_K qkv 2048->8192"}, {13, 2048, 12288, "Q5_K qkv+z 2048->12288"},
+                            {13, 2048, 4096, "Q5_K z 2048->4096"}, {14, 2048, 248320, "Q6_K head 2048->248320"},
+                            {23, 2048, 4096, "IQ4_XS 2048->4096"}};
+        void* xq; ck(cudaMalloc(&xq, 8 * 6144 / 32 * 36 + 4096), "xq");
+        float* x = (float*) dalloc_rand(8 * 6144 * 4, 9, false);
+        std::vector<float> hx(8 * 6144); for (auto& v : hx) v = (float) (rand() % 2001 - 1000) / 1000.0f;
+        ck(cudaMemcpy(x, hx.data(), hx.size() * 4, cudaMemcpyHostToDevice), "x");
+        float* y; ck(cudaMalloc(&y, 8ull * 248320 * 4), "y");
+        float *y1, *y2; ck(cudaMalloc(&y1, 8ull * 248320 * 4), "y1"); ck(cudaMalloc(&y2, 8ull * 248320 * 4), "y2");
+        for (const S& s : shapes) {
+            const size_t wb = K::native_mmvq_weight_bytes(s.type, s.nin, s.nout);
+            const int reps = (int) (WS / wb) + 1;
+            std::vector<void*> w(reps);
+            for (int i = 0; i < reps; ++i) w[i] = dalloc_rand(wb, 100 + i);
+            K::native_quantize_q8_1(x, xq, s.nin, 8, st);
+            for (int T = 1; T <= 8; ++T) {
+                if (TT > 0 && T != TT) continue;
+                K::native_mmvq(s.type, w[0], xq, y1, s.nin, s.nout, T, st);
+                if (s.type == 14) K::rdna_q6k_mmvq(w[0], xq, y2, s.nin, s.nout, T, st); else K::rdna_kq_mmvq(s.type, w[0], xq, y2, s.nin, s.nout, T, st);
+                std::vector<float> a((size_t) T * s.nout), b((size_t) T * s.nout);
+                ck(cudaMemcpy(a.data(), y1, a.size() * 4, cudaMemcpyDeviceToHost), "a"); ck(cudaMemcpy(b.data(), y2, b.size() * 4, cudaMemcpyDeviceToHost), "b");
+                double md = 0, mr = 0; for (size_t i = 0; i < a.size(); ++i) { md = std::max(md, (double) std::fabs(a[i] - b[i])); mr = std::max(mr, (double) std::fabs(a[i])); }
+                char nm[96]; std::snprintf(nm, 96, "rdna %s T%d (rel %.1e)", s.name, T, md / (mr + 1e-30));
+                report(nm, timeit(reps, 200, [&](int r) { if (s.type == 14) K::rdna_q6k_mmvq(w[r], xq, y, s.nin, s.nout, T, st); else K::rdna_kq_mmvq(s.type, w[r], xq, y, s.nin, s.nout, T, st); }), (double) wb);
+            }
+            for (void* p : w) cudaFree(p);
+        }
+        cudaFree(y1); cudaFree(y2);
+    }
     if (which == "all" || which == "mmvq") {
         struct S { int type; int nin, nout; const char* name; };
         const S shapes[] = {{14, 2560, 10240, "Q6_K qkv 2560->10240"}, {13, 2560, 10240, "Q5_K qkv"}, {12, 2560, 10240, "Q4_K qkv"},

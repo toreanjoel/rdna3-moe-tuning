@@ -30,7 +30,11 @@ __device__ __forceinline__ uint32_t ld32u(const uint8_t* p) {   // gfx11: unalig
     return *reinterpret_cast<const uint32_t*>(p);
 }
 
-template <int NC, int UNR = (NC <= 2 ? 5 : NC <= 4 ? 3 : 2)>
+// rdna3-moe-tuning: 8 columns (an 8-row verify window) unroll the superblock loop once, not twice: at 2 the Q6_K head took
+// 1,913 us at 8 columns against 885 at 7 (claude_bench q4, 2048 -> 248,320); at 1 it takes 890.  Q5_K qkv 46.6 -> 39.2 us.
+// Capping the occupancy instead (amdgpu_waves_per_eu 10 or 12) changed nothing.  Same per-lane arithmetic and order: bitwise.
+#define STRATA_RDNA_U8 1
+template <int NC, int UNR = (NC <= 2 ? 5 : NC <= 4 ? 3 : NC <= 7 ? 2 : STRATA_RDNA_U8)>
 __device__ __forceinline__ void rdna_q6k_body(int row_in, const uint8_t* __restrict__ w, const Q81* __restrict__ x,
                                               float* __restrict__ y, int n_in, int n_out, const uint8_t* __restrict__ w2, float* __restrict__ y2, int n_out2) {
     const int lane = threadIdx.x & 31;
@@ -77,7 +81,7 @@ __device__ __forceinline__ void rdna_q6k_body(int row_in, const uint8_t* __restr
         if (lane == 0) y[(size_t) c * n_out + row] = v;
     }
 }
-template <int NC, int UNR = (NC <= 2 ? 5 : NC <= 4 ? 3 : 2)>
+template <int NC, int UNR = (NC <= 2 ? 5 : NC <= 4 ? 3 : NC <= 7 ? 2 : STRATA_RDNA_U8)>
 __global__ void __launch_bounds__(256) rdna_q6k_kernel(const uint8_t* __restrict__ w, const Q81* __restrict__ x,
                                                        float* __restrict__ y, int n_in, int n_out, const uint8_t* __restrict__ w2, float* __restrict__ y2, int n_out2) {
     rdna_q6k_body<NC, UNR>(blockIdx.x * 8 + (threadIdx.x >> 5), w, x, y, n_in, n_out, w2, y2, n_out2);
@@ -107,7 +111,7 @@ template <> struct KFmt<13> { static constexpr int B = 176; };
 template <> struct KFmt<23> { static constexpr int B = 136; };
 template <> struct KFmt<21> { static constexpr int B = 110; };   // IQ3_S: d, qs[64], qh[8], signs[32], scales[4]
 
-template <int FMT, int NC, int UNR = (FMT == 21 ? 2 : (NC <= 2 ? 5 : NC <= 4 ? 3 : 2))>
+template <int FMT, int NC, int UNR = (FMT == 21 ? 2 : (NC <= 2 ? 5 : NC <= 4 ? 3 : NC <= 7 ? 2 : STRATA_RDNA_U8))>
 __device__ __forceinline__ void rdna_kq_body(int row_in, const uint8_t* __restrict__ w, const Q81* __restrict__ x,
                                              float* __restrict__ y, int n_in, int n_out, const uint8_t* __restrict__ w2, float* __restrict__ y2, int n_out2) {
     constexpr int BB_ = KFmt<FMT>::B;
@@ -196,7 +200,7 @@ __device__ __forceinline__ void rdna_kq_body(int row_in, const uint8_t* __restri
         if (lane == 0) y[(size_t) c * n_out + row] = v;
     }
 }
-template <int FMT, int NC, int UNR = (FMT == 21 ? 2 : (NC <= 2 ? 5 : NC <= 4 ? 3 : 2))>
+template <int FMT, int NC, int UNR = (FMT == 21 ? 2 : (NC <= 2 ? 5 : NC <= 4 ? 3 : NC <= 7 ? 2 : STRATA_RDNA_U8))>
 __global__ void __launch_bounds__(256) rdna_kq_kernel(const uint8_t* __restrict__ w, const Q81* __restrict__ x,
                                                       float* __restrict__ y, int n_in, int n_out, const uint8_t* __restrict__ w2, float* __restrict__ y2, int n_out2) {
     rdna_kq_body<FMT, NC, UNR>(blockIdx.x * 8 + (threadIdx.x >> 5), w, x, y, n_in, n_out, w2, y2, n_out2);

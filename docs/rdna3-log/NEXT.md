@@ -55,6 +55,9 @@ From `~/work/rdna3/engine` (each script stops a running server first where it ne
 | quality vs llama.cpp (needs the GPU free) | `.venv/bin/python tools/quant_quality.py run --config rdna3/state/qwen4-1gpu-8080.json --out X.tsv --gpu-experts auto`, then `tools/quant_quality.py compare ../bench/qcheck-qwen4/llama.tsv X.tsv` | ~5 min |
 | llama.cpp baseline | `rdna3/llamacpp-serve.sh plain\|mtp 18090`, then `rdna3/xbench.py --url http://127.0.0.1:18090 ...` | ~5 min |
 | redraw the charts | `.venv/bin/python docs/rdna3-log/plot.py` | seconds |
+| a round's GPU time kernel by kernel, at one window width | `rdna3/q4ktime.sh WIDTH "<env>" "<args>"` | ~2 min |
+| round cost and distinct experts by width (1-8) | `rdna3/q4quick.sh NAME "STRATA_SPEC_T_CYCLE=1,2,3,4,5,6,7,8 STRATA_VERIFY_PROFILE=1 STRATA_ROUTE_STATS=1" "--spec 8 --draft-cap 8"` | ~3 min |
+| the decode GEMVs alone at widths 1-8 (server stopped) | `build-hip-qwen4/claude_bench q4 0` | ~1 min |
 
 Rules that held up: adopt only what the 5-repeat benchmark confirms (the quick loop misled at the ~3% scale twice);
 an output-changing step needs the llama.cpp quality check; a change to shared code needs the Flash-Next identity check
