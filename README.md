@@ -280,6 +280,9 @@ and records), then `.venv/bin/python docs/rdna3-log/plot.py` to redraw the chart
 
 <p align="center"><img src="docs/rdna3-log/img/progress-qwen4-35b-a3b.png" width="80%" alt="Qwen4-35B-A3B: every benchmark run"></p>
 
+**How to start, test and continue:** [`docs/rdna3-log/NEXT.md`](docs/rdna3-log/NEXT.md) - the commands for both
+models, how to measure a change, and what to try next for more speed, in order.
+
 **Adding another model of this family** (another Qwen4 size, a fine-tune): add its shape to `include/strata/core/geometry.hpp`
 and a `STRATA_GEOMETRY` value in `CMakeLists.txt`, set its n-gram constants in `include/strata/kernels/ngram.hpp` and
 `src/kernels/ngram.cpp`, write a `rdna3/configs/<name>.json`, and check it with `rdna3/llama_logpos.cpp` against
