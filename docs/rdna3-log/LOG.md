@@ -21,6 +21,41 @@ table come from `plot.py` (`img/`, `TABLE.md`). Run-to-run noise on this box: ab
 | batched router, 5 repeats | 174 / 171 | 193 / 183 | 5,515 | **current** |
 | + CUMX, Flash-Next row ms, 5 repeats | 177 / 173 | 190 / 183 | 5,517 | not adopted (+0.4% mean) |
 
+### Where the rest of the time goes (2026-12-05, toward 500 tok/s)
+
+Bytes a round must read (4-token window, 2.44 tokens accepted): ~4.4 GB, a floor of 4.55 ms at 960 GB/s -> **~536 tok/s
+is the ceiling at 100% bandwidth with free drafting**; a practical target is 330-380. A round takes **11.7 ms** now
+(`STRATA_DECODE_TIMING`: verify 10.2 + draft 1.5; the host's own share 0.03 ms):
+
+- **~4.6 ms is kernel work** (rocprofv3 kernel trace, `--kernel-trace --stats` on the CLI engine), close to the byte floor:
+  the expert kernels already run at ~75-80% of bandwidth.
+- **~3.5 ms is the per-node floor of the window's graph: 1,169 kernels a window** (29 a layer x 40 + the draft steps), and a
+  HIP graph node costs **~3.0 us** on this card even when empty (`rdna3/graphbench.hip`: 1,200 empty kernels 3.59 ms;
+  fork/join branches cost ~19 us each, not more).
+- **1.5 ms drafting** (the MTP layer + its head, 2-3 steps a round, each again many small nodes).
+- The ~1.4 ms "stalls" a rocprofv3 trace shows inside the window are mostly the profiler's (it slows decode 202 -> 169
+  tok/s and they fall at power-of-two kernel counts); the engine's own stage stamps show no single hole.
+
+So the next big step is **fewer kernels per layer** (fusing the expert chain router -> top-k -> plan -> gate/up -> SwiGLU ->
+down -> combine, the shared expert's 4-5 launches, the hyper-connection norm/down/up), then a cheaper draft step.
+Each kernel removed from every layer is ~0.12 ms a round (~1%).
+
+Switches and settings tried for it, none adopted (decode English 4K / 32K, code 4K / 32K, 5 repeats where marked;
+baseline "batched router (5 reps)" 174 / 171 / 193 / 183):
+
+| try | result | decision |
+|---|---|---|
+| `STRATA_SH_STREAM=1` (shared expert on its own stream) | quick loop -16% / -28% | rejected |
+| HIP runtime: `DEBUG_HIP_GRAPH_BATCH_SIZE` 1024 / 4096, `HIP_FORCE_DEV_KERNARG=1`, segment scheduling on | +-0 | no effect (off: -10%) |
+| `--pool-workers 1`, `GPU_MAX_HW_QUEUES=1` | +-0 | no effect |
+| `STRATA_MEGAKERNEL=1` (needs Q8_0 GDN weights) | +-0 over the Q8_0 pack | not adopted |
+| GDN qkv / gate as Q8_0 (`qwen4_strata_gguf.py --gdn-q8`; quality PPL 6.344 vs llama.cpp 6.342) | 175 / 166 / 189 / 183 (5 reps) | not adopted: quick loop +3% did not hold on the full benchmark |
+| `STRATA_MTP_GR_R8=1` | 174 / 170 / 191 / 183 (5 reps) | not adopted |
+| `STRATA_MTP_QFUSE / MULTICOPY / DRAFT_ALL` | +-0 / +-0 / -2% (quick loop) | not adopted |
+
+Note: the quick loop (`rdna3/q4quick.sh`, one 512-token answer per prompt) tells exact / not exact and catches large
+effects; changes of a few percent need the 5-repeat benchmark.
+
 Where a Qwen4 verify window's time goes now (STRATA_VERIFY_PROFILE, ms per window, before the batched router):
 expert compute 2.5, GDN projections + recurrence 2.7, hyper-connection mixing 2.4, router + plan 1.9 (now batched),
 QSA attention 1.9, shared expert + quantize 1.1, LM head 0.6. Next candidates: the expert kernels for n_embd 2048

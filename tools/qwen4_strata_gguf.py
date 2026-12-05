@@ -65,6 +65,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--src", required=True, help="folder with the two Unsloth shards")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--gdn-q8", action="store_true",
+                    help="store attn_qkv / attn_gate as Q8_0 (dequantize + Q8_0; a finer grid than the source's Q5_K): the "
+                         "form STRATA_MEGAKERNEL's fused GDN chain reads (verify.cpp use_mk); +9.4 MB a GDN layer")
     a = ap.parse_args()
     src, out = pathlib.Path(a.src), pathlib.Path(a.out)
     shards = sorted(src.glob("*-0000?-of-0000?.gguf"))
@@ -104,8 +107,15 @@ def main():
                 sys.exit(f"{name}: shape {list(t.shape)} cannot hold {n_first} rows of {first}")
             da, db = split_rows(t, n_first)
             base = f"blk.{layer}."
-            dst.append((base + first, da, t.tensor_type))
-            dst.append((base + second, db, t.tensor_type))
+            qt = t.tensor_type
+            if a.gdn_q8 and suffix == "attn_qkv_gate.weight" and qt != gguf.GGMLQuantizationType.Q8_0:
+                from gguf import quants
+                Q8 = gguf.GGMLQuantizationType.Q8_0
+                da = quants.quantize(quants.dequantize(da, qt), Q8)
+                db = quants.quantize(quants.dequantize(db, qt), Q8)
+                qt = Q8
+            dst.append((base + first, da, qt))
+            dst.append((base + second, db, qt))
             log.append({"from": name, "type": t.tensor_type.name, "to": [base + first, base + second],
                         "rows": [n_first, ne1 - n_first]})
         else:
