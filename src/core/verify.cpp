@@ -28,6 +28,7 @@
 #include "strata/kernels/cpu/expert_layout.hpp"
 #include "strata/kernels/cpu/hadamard.hpp"
 #include "strata/kernels/bf16_gemv.hpp"
+#include "strata/kernels/router_top10.hpp"
 #include "strata/kernels/native_router.hpp"
 #include "strata/kernels/native_moe.hpp"
 #include "strata/kernels/cpu/expert.hpp"
@@ -2213,6 +2214,17 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             // gfx906: the Coder's 256-expert router (the native router is 512 x 10 only) for the whole window in one
             // multi-column BF16 projection and one top-k, bitwise the per-token calls (route_window_parity); ~3 ms
             // of a ~55 ms verify window on 2x MI50.  STRATA_ROUTE_PER_TOKEN=1: the per-token calls.
+#if !defined(STRATA_HIP_GFX906)
+            // STRATA_LFUSE (every expert resident: Qwen4-35B-A3B): the shared expert's gate row rides in the window's router
+            // GEMV (the aux row of the same multi-row kernel), its sigmoid + scale move into the combine - as the 512 x 10
+            // branch above does; the top-k is moe_route_window's
+            if (w_sgi != nullptr && layer_native_bf16() && n <= 8 &&
+                bf16_gemv_fp32_mmvf_multi_aux(mixed_ + tb * N, N, (const uint16_t*) w_router->data, logits_ + tb * NE, NE, N,
+                                              NE, n, (const uint16_t*) w_sgi->data, sh_g_ + tb, 1, cs)) {
+                sg_ready = true;
+                router_top10(logits_ + tb * NE, n, (int) NE, (int) K, ids_ + tb * K, w_ + tb * K, cs);
+            } else
+#endif
             if (!moe_route_window(wt, g, l, K, ss.moe, mixed_ + tb * N, logits_ + tb * NE, ids_ + tb * K, w_ + tb * K, n,
                                   cs, err))
                 return false;

@@ -20,6 +20,7 @@ table come from `plot.py` (`img/`, `TABLE.md`). Run-to-run noise on this box: ab
 | + CUMX, row ms 1.29 / 1.32 / 1.40 (measured on Qwen4 with STRATA_SPEC_TRACE) | 175 / 173 | 193 / 184 | 5,355 | not adopted |
 | batched router, 5 repeats | 174 / 171 | 193 / 183 | 5,515 | **current** |
 | + CUMX, Flash-Next row ms, 5 repeats | 177 / 173 | 190 / 183 | 5,517 | not adopted (+0.4% mean) |
+| **+ LFUSE: shared-expert gate in the window's router GEMV, sigmoid + scale in the combine** (verify.cpp; `STRATA_LFUSE=1`, every expert resident) | **181 / 175** | **201 / 192** | 5,530 | **adopted**: same tokens, 2 kernels a layer fewer (window 1,169 -> 1,046 kernels), +2.3..4.6% (5 reps) |
 
 ### Where the rest of the time goes (2026-12-05, toward 500 tok/s)
 
