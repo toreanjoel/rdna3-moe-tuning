@@ -205,6 +205,107 @@ __global__ void __launch_bounds__(256) rdna_kq_kernel(const uint8_t* __restrict_
                                                       float* __restrict__ y, int n_in, int n_out, const uint8_t* __restrict__ w2, float* __restrict__ y2, int n_out2) {
     rdna_kq_body<FMT, NC, UNR>(blockIdx.x * 8 + (threadIdx.x >> 5), w, x, y, n_in, n_out, w2, y2, n_out2);
 }
+// rdna3-moe-tuning STRATA_RDNA_KQ_R=R (Q4_K / Q5_K / IQ4_XS, 4+ columns): a wave takes R consecutive rows.  Each row is
+// rdna_kq_body's (the same lane decode, the same products and fmaf chain in the same order, the same wsum32): bitwise.
+// What changes is that each column's activation loads (its q8_1 ints and scale) serve R rows instead of one.
+template <int FMT, int NC, int R, int UNR = 1>
+__device__ __forceinline__ void rdna_kq_body_r(int row0, const uint8_t* __restrict__ w, const Q81* __restrict__ x,
+                                               float* __restrict__ y, int n_in, int n_out, const uint8_t* __restrict__ w2,
+                                               float* __restrict__ y2, int n_out2) {
+    static_assert(FMT == 12 || FMT == 13 || FMT == 23, "rows per wave: the K-quants and IQ4_XS");
+    constexpr int BB_ = KFmt<FMT>::B;
+    const int lane = threadIdx.x & 31;
+    const int nsb = n_in / QK, xs = n_in / 32;
+    const int j = lane >> 2, l0 = (lane & 3) * 8;
+    const uint8_t* wr[R];
+    float* yr[R];
+    int rr[R], nr[R];
+    bool ok[R];
+#pragma unroll
+    for (int i = 0; i < R; ++i) {
+        int row = row0 + i;
+        const uint8_t* wi = w; float* yi = y; int ni = n_out;
+        if (w2 != nullptr && row >= n_out) { row -= n_out; wi = w2; yi = y2; ni = n_out2; }
+        ok[i] = row < ni;
+        rr[i] = ok[i] ? row : 0; nr[i] = ni; yr[i] = yi;
+        wr[i] = wi + (size_t) rr[i] * nsb * BB_;
+    }
+    if (!ok[0]) return;
+    float acc[R][NC];
+#pragma unroll
+    for (int i = 0; i < R; ++i)
+#pragma unroll
+        for (int c = 0; c < NC; ++c) acc[i][c] = 0.0f;
+#pragma unroll UNR
+    for (int sb = 0; sb < nsb; ++sb) {
+        int w0[R], w1[R];
+        float f1[R], f2[R];
+#pragma unroll
+        for (int i = 0; i < R; ++i) {
+            const uint8_t* b = wr[i] + (size_t) sb * BB_;
+            f2[i] = 0.0f;
+            if constexpr (FMT == 23) {
+                const int hl = l0 >= 16 ? 4 : 0;
+                const uint32_t q0 = ld32u(b + 8 + 16 * j + (l0 & 15)), q1 = ld32u(b + 8 + 16 * j + (l0 & 15) + 4);
+                w0[i] = (int) iq4_lut4((q0 >> hl) & 0x0f0f0f0fu);
+                w1[i] = (int) iq4_lut4((q1 >> hl) & 0x0f0f0f0fu);
+                const uint16_t sh = *reinterpret_cast<const uint16_t*>(b + 2);
+                const int ls = ((b[4 + j / 2] >> (4 * (j & 1))) & 0xf) | (((sh >> (2 * j)) & 3) << 4);
+                f1[i] = __half2float(*reinterpret_cast<const __half*>(b)) * (float) (ls - 32);
+            } else {
+                const int qo = (FMT == 12 ? 16 : 48) + (j >> 1) * 32 + l0, ns = 4 * (j & 1);
+                uint32_t v0 = (ld32u(b + qo) >> ns) & 0x0f0f0f0fu, v1 = (ld32u(b + qo + 4) >> ns) & 0x0f0f0f0fu;
+                if constexpr (FMT == 13) {
+                    v0 |= ((ld32u(b + 16 + l0) >> j) & 0x01010101u) << 4;
+                    v1 |= ((ld32u(b + 16 + l0 + 4) >> j) & 0x01010101u) << 4;
+                }
+                w0[i] = (int) v0; w1[i] = (int) v1;
+                const uint32_t s0 = ld32u(b + 4), s1 = ld32u(b + 8), s2 = ld32u(b + 12);
+                auto sb8 = [&](int k) -> int {
+                    const uint32_t ww = k < 4 ? s0 : (k < 8 ? s1 : s2);
+                    return (int) ((ww >> (8 * (k & 3))) & 0xffu);
+                };
+                int sc, m;
+                if (j < 4) { sc = sb8(j) & 63; m = sb8(j + 4) & 63; }
+                else { sc = (sb8(j + 4) & 0xF) | ((sb8(j - 4) >> 6) << 4); m = (sb8(j + 4) >> 4) | ((sb8(j) >> 6) << 4); }
+                const float2 dm = __half22float2(*reinterpret_cast<const half2*>(b));
+                f1[i] = dm.x * (float) sc; f2[i] = dm.y * (float) m;
+            }
+        }
+#pragma unroll
+        for (int c = 0; c < NC; ++c) {
+            const Q81* xb8 = x + (size_t) c * xs + sb * 8 + j;
+            const int* q = reinterpret_cast<const int*>(xb8->qs) + (l0 >> 2);
+            const float d8 = __low2float(xb8->ds);
+            int s2 = 0;
+            if constexpr (FMT != 23) s2 = dot2(0x01010101, 0x01010101, q, 0);
+#pragma unroll
+            for (int i = 0; i < R; ++i) {
+                const int s1 = dot2(w0[i], w1[i], q, 0);
+                if constexpr (FMT == 23) acc[i][c] = fmaf(d8 * f1[i], (float) s1, acc[i][c]);
+                else acc[i][c] = fmaf(d8, f1[i] * (float) s1 - f2[i] * (float) s2, acc[i][c]);
+            }
+        }
+    }
+#pragma unroll
+    for (int i = 0; i < R; ++i)
+#pragma unroll
+        for (int c = 0; c < NC; ++c) {
+            const float v = wsum32(acc[i][c]);
+            if (lane == 0 && ok[i]) yr[i][(size_t) c * nr[i] + rr[i]] = v;
+        }
+}
+template <int FMT, int NC, int R>
+__global__ void __launch_bounds__(256) rdna_kq_kernel_r(const uint8_t* __restrict__ w, const Q81* __restrict__ x,
+                                                        float* __restrict__ y, int n_in, int n_out, const uint8_t* __restrict__ w2,
+                                                        float* __restrict__ y2, int n_out2) {
+    rdna_kq_body_r<FMT, NC, R>((blockIdx.x * 8 + (threadIdx.x >> 5)) * R, w, x, y, n_in, n_out, w2, y2, n_out2);
+}
+int g_kq_rows = -1;   // rdna_kq_set_rows (the bench); -1 = STRATA_RDNA_KQ_R
+int kq_rows() {
+    static const int env = [] { const char* v = std::getenv("STRATA_RDNA_KQ_R"); return v ? std::atoi(v) : 1; }();
+    return g_kq_rows >= 0 ? g_kq_rows : env;
+}
 // rdna3-moe-tuning STRATA_RDNA_MIX: two formats in one launch, each row exactly its own RDNA kernel's (the default unroll:
 // IQ4_XS 2 as kq_launch, the rest stock)
 template <int F, int NC>
@@ -262,6 +363,22 @@ void kq_launch(const uint8_t* wb, const Q81* x, float* y, int n_in, int n_out, i
 #undef STRATA_KQU
         return;
     }
+    if constexpr (FMT == 12 || FMT == 13 || FMT == 23) {
+        const int R = kq_rows();
+        if (R > 1 && ncols >= 4) {
+            const int rows = n_out + (w2 ? n_out2 : 0);
+            const unsigned rb = (unsigned) ((rows + 8 * R - 1) / (8 * R));
+#define STRATA_KQR(RR) switch (ncols) { \
+                case 4: rdna_kq_kernel_r<FMT, 4, RR><<<rb, 256, 0, s>>>(wb, x, y, n_in, n_out, w2, y2, n_out2); break; \
+                case 5: rdna_kq_kernel_r<FMT, 5, RR><<<rb, 256, 0, s>>>(wb, x, y, n_in, n_out, w2, y2, n_out2); break; \
+                case 6: rdna_kq_kernel_r<FMT, 6, RR><<<rb, 256, 0, s>>>(wb, x, y, n_in, n_out, w2, y2, n_out2); break; \
+                case 7: rdna_kq_kernel_r<FMT, 7, RR><<<rb, 256, 0, s>>>(wb, x, y, n_in, n_out, w2, y2, n_out2); break; \
+                default: rdna_kq_kernel_r<FMT, 8, RR><<<rb, 256, 0, s>>>(wb, x, y, n_in, n_out, w2, y2, n_out2); break; }
+            if (R >= 4) STRATA_KQR(4) else STRATA_KQR(2)
+#undef STRATA_KQR
+            return;
+        }
+    }
     switch (ncols) {
         case 1: rdna_kq_kernel<FMT, 1><<<blocks, 256, 0, s>>>(wb, x, y, n_in, n_out, w2, y2, n_out2); break;
         case 2: rdna_kq_kernel<FMT, 2><<<blocks, 256, 0, s>>>(wb, x, y, n_in, n_out, w2, y2, n_out2); break;
@@ -275,6 +392,7 @@ void kq_launch(const uint8_t* wb, const Q81* x, float* y, int n_in, int n_out, i
 }
 }  // namespace
 
+void rdna_kq_set_rows(int r) { g_kq_rows = r; }
 static bool kq_min_on() {
     static const bool on = [] { const char* v = std::getenv("STRATA_RDNA_KQ_MIN"); return v == nullptr || v[0] != '0'; }();
     return on;

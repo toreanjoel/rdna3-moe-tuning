@@ -471,7 +471,9 @@ __device__ __align__(4) int8_t iq4nl_values[16] = {
 };
 
 __device__ __forceinline__ int2 iq4_table_lookup(int q4) {
-#if defined(STRATA_HIP_GFX906)
+    // rdna3-moe-tuning: every HIP target (was gfx906 only).  HIP's __byte_perm is a byte-indexed emulation, 6 of them per
+    // 8 values: on gfx1100 the IQ4_XS expert gate/up spent most of its time here.  The same table bytes, exact.
+#if defined(STRATA_HIP_GFX906) || defined(__HIPCC__)
     // AMD: llama.cpp's HIP lookup (see iq_kernels.cu get_int_from_table_16): 4 v_perm_b32 per 8 values
     const uint32_t* v32 = reinterpret_cast<const uint32_t*>(iq4nl_values);
     const uint32_t q_even = (uint32_t) q4, q_odd = (uint32_t) q4 >> 4;

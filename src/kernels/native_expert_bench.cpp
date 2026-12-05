@@ -45,7 +45,7 @@ int main(int argc, char** argv) {
     const int iters = argc > 7 ? std::atoi(argv[7]) : 200;
     const int NTOK = 8;
     if (T < 1 || T > NTOK || G < 1) { std::fprintf(stderr, "tokens 1..8, groups >= 1\n"); return 2; }
-    const int64_t H = 2560, FF_FULL = 640, FF = FF_FULL;   // Flash-Next's expert geometry
+    int64_t H = 2560, FF_FULL = 640, FF = FF_FULL;   // Flash-Next's expert geometry; the GGUF's own below
     int failures = 0;
     cudaStream_t s;
     cudaStreamCreate(&s);
@@ -59,6 +59,7 @@ int main(int argc, char** argv) {
             for (int r = 0; r < 3; ++r)
                 if (ti.name == "blk." + std::to_string(l) + ".ffn_" + roles[r] + "_exps.weight") t[r] = &ti;
         if (!t[0] || !t[1] || !t[2]) { std::printf("layer %d: no expert tensors\n", l); ++failures; continue; }
+        H = (int64_t) t[0]->shape[0]; FF = FF_FULL = (int64_t) t[0]->shape[1];   // rdna3-moe-tuning: any model's experts (Qwen4: 2048 x 512)
         cpu::NativeFmt f;
         std::string err;
         if (!cpu::native_fmt((int) t[0]->type, (int) t[2]->type, H, FF, f, err)) {
@@ -121,7 +122,11 @@ int main(int argc, char** argv) {
         cudaMemcpy(ddst, dst.data(), (size_t) NE * 4, cudaMemcpyHostToDevice);
         cudaMemcpy(dtok, tok.data(), (size_t) NE * 4, cudaMemcpyHostToDevice);
         K::quantize_q8_1_rows((const float*) dx, NTOK, H, dxq, s);
+        // BENCH_Q4KD=R: the tested mode runs with STRATA_Q4K_DOWN=R, the reference with it off (Qwen4's Q4_K down)
+        const int q4kd = std::getenv("BENCH_Q4KD") ? std::atoi(std::getenv("BENCH_Q4KD")) : 0;
+        bool testing = false;
         auto run = [&](int m, int phase) {
+            K::native_expert_set_q4k_down(testing ? q4kd : 0);
             K::native_expert_set_mode(m, phase);
             K::native_expert_grouped(L, dptr, dstart, dn, ddst, dtok, CAP, CAPE, dxq, dscr, dout, s);
         };
@@ -130,7 +135,9 @@ int main(int argc, char** argv) {
         run(mref, 0);
         cudaMemcpyAsync(ref.data(), dout, ref.size() * 4, cudaMemcpyDeviceToHost, s);
         cudaMemsetAsync(dout, 0xff, got.size() * 4, s);
+        testing = true;
         run(mode, 0);
+        testing = false;
         cudaMemcpyAsync(got.data(), dout, got.size() * 4, cudaMemcpyDeviceToHost, s);
         if (cudaStreamSynchronize(s) != cudaSuccess) { std::printf("layer %d: CUDA error\n", l); return 1; }
         size_t ndiff = 0;
@@ -154,7 +161,7 @@ int main(int argc, char** argv) {
         double us[2][3] = {{1e30, 1e30, 1e30}, {1e30, 1e30, 1e30}};
         for (int round = 0; round < 3; ++round)   // interleaved, the minimum: the clocks wander between runs
             for (int k = 0; k < 2; ++k)
-                for (int p = 0; p < 3; ++p) us[k][p] = std::fmin(us[k][p], time(k ? mode : mref, p));
+                for (int p = 0; p < 3; ++p) { testing = k == 1; us[k][p] = std::fmin(us[k][p], time(k ? mode : mref, p)); testing = false; }
         uint64_t fnv = 1469598103934665603ull;   // FNV-1a of the output bytes: equal hashes across two builds = bitwise equal outputs
         for (size_t i = 0; i < got.size() * 4; ++i) fnv = (fnv ^ reinterpret_cast<const uint8_t*>(got.data())[i]) * 1099511628211ull;
         std::printf("hash %016llx\n", (unsigned long long) fnv);

@@ -212,3 +212,42 @@ every width), and Flash-Next's log-probabilities byte-identical (4,995 positions
 | DFlash2, window up to 8, after the fix | 197 / 198 | 250 / 227 | 3,957 / 4,944 | not adopted (noise) |
 
 The fix stays (8 rows now cost what the slope predicts); the window stays at 6 until rows get cheaper.
+
+## Qwen4: toward 500 tok/s, step 2: the expert kernels, 2026-12-05
+
+`native_expert_bench` now takes the expert shape from the GGUF, so it runs on Qwen4's rows (2048 x 512, IQ4_XS gate/up,
+Q4_K down). Bench on layer 5, a group = one expert, 26 experts x 2 entries = one layer of a 6-row window:
+
+| | gate/up, 26 x 2 | down, 26 x 2 | down, 32 x 1 | down, 16 x 4 |
+|---|---|---|---|---|
+| before | 51.6 us | 46.7 us | 35.0 us | 52.1 us |
+| after | 35.4 us | 22.8 us | 19.0 us | 24.8 us |
+
+- **Gate/up: the IQ4 lookup.** On gfx1100 the IQ4_NL / IQ4_XS byte lookup took the CUDA path, 6 `__byte_perm` per 8
+  values, and HIP's `__byte_perm` is a byte-by-byte emulation. The 4-`v_perm_b32` lookup was there for gfx906 only;
+  it now runs on every HIP target (`iq_kernels.cu`, `native_mmvq.cu`). Exact: the same table bytes. Gate/up -25 to -38%.
+- **Down: a new kernel for Q4_K at n_ff 512** (`native_down_q4k_s8_kernel`). The old one gave each row a whole warp and
+  redid the weight loads and a 5-step warp sum for every entry, so its time followed the entries, not the bytes: 16 x 4
+  (9.4 MB) took longer than 32 x 1 (18.9 MB). Now 8 lanes hold a row, the weights are loaded once per expert, and each
+  lane adds its 4 calls in the warp sum's own pairs before the last 3 steps. Same sum, same order: bitwise. On by
+  default (`STRATA_Q4K_DOWN=0` turns it off).
+- Tried and dropped: an 8-lane gate/up kernel (bitwise, but slower than the old one once the lookup was fixed); rows
+  per lane group above 2 (register spills).
+
+Checks: the same tokens on the code and prose prompts (512 each, CLI); Flash-Next's teacher-forced log-probabilities
+byte-identical (4,995 positions). A round at 6 rows (kernels serialized): GPU time 13.32 -> 12.15 ms.
+
+| run (5 repeats) | English 4K / 32K | code 4K / 32K | prompt 4K / 32K |
+|---|---|---|---|
+| DFlash2 default (before) | 196 / 193 | 255 / 228 | 3,828 / 4,946 |
+| IQ4 lookup + Q4_K down kernel | **202 / 205** | **271 / 238** | 3,961 / 4,943 |
+
+Adopted. The lookup fix may also speed up Flash-Next (IQ4_NL down) and Q5_K_M; their rows are not re-measured yet.
+
+Also measured, not adopted yet (bitwise, ~1% each in the CLI; to be A/B'd together): `STRATA_RDNA_KQ_R=2` (the Q4_K /
+Q5_K / IQ4_XS GEMV takes 2 rows a wave at 4+ columns, so each column's activation loads serve 2 rows; Q5_K qkv+z at 6
+columns 43.8 -> 40.7 us, at 8 55.4 -> 47.8) and `STRATA_EXP_MODE=9` (the fused IQ4_XS gate/up, -7% in the bench).
+
+What is left in a 6-row round (12.15 ms of GPU time plus ~3.2 ms between ~890 kernels): hyper-connection reads 1.71 ms
+(80 launches), gate/up 1.52, Q5_K qkv/z 1.28, down 1.06, small GEMVs 0.96 (99 launches), the head 0.79, the drafter's
+GEMMs 0.83, the router 0.49.

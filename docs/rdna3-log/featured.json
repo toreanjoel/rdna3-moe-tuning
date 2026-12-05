@@ -19,6 +19,10 @@
   ],
   [
    "DFlash2 default (5 reps)",
+   "this engine, DFlash2 drafts (before the expert kernel fixes)"
+  ],
+  [
+   "IQ4 lookup + Q4_K down kernel",
    "this engine, DFlash2 drafts (now)"
   ]
  ],

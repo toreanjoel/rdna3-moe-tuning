@@ -53,7 +53,9 @@ __device__ __forceinline__ uint32_t unpack_ksigns(const uint8_t v) {
     return s * 0x01010101;
 }
 __device__ __forceinline__ int2 get_int_from_table_16(const int& q4, const int8_t* table) {
-#if defined(STRATA_HIP_GFX906)
+    // rdna3-moe-tuning: every HIP target (was gfx906 only).  HIP's __byte_perm is a byte-indexed emulation, 6 of them per
+    // 8 values: on gfx1100 the IQ4_XS expert gate/up spent most of its time here.  The same table bytes, exact.
+#if defined(STRATA_HIP_GFX906) || defined(__HIPCC__)
     // AMD: llama.cpp's HIP lookup (vecdotq.cuh) - v_perm_b32 takes 3-bit byte indices, so the low and high halves
     // of the table are looked up and the index MSB picks between them: 4 perms per 8 values.
     const uint32_t* v32 = reinterpret_cast<const uint32_t*>(table);
@@ -4152,6 +4154,85 @@ bool launch_gu_swiglu(const NativeExpertLayout& L, int64_t gy, cudaStream_t s, c
     }
 }
 
+// rdna3-moe-tuning: Qwen4's Q4_K expert down (n_ff 512: 2 superblocks, 32 calls a row).  native_down_kernel<12> gives
+// each row a whole warp and re-reads the weights and redoes the 5-step warp sum for every entry, so its time follows
+// the entries, not the bytes (native_expert_bench, layer 5: 32 experts x 1 entry 35.0 us, 16 x 4 52.4 us on half the
+// bytes).  Here 8 lanes hold a row: lane t makes calls t, t + 8, t + 16, t + 24 (S27<12>'s load once, apply per
+// entry), adds them in the warp sum's own pairs ((t, t + 16), (t + 8, t + 24), then the two) and finishes with the
+// warp sum's last three steps (xor 4, 2, 1).  Every (row, entry) is the same sum in the same order: bitwise
+// native_down_kernel<12>.  R rows per 8-lane group (rows i * 32 + group of the block's 32 R), loaded once per group of
+// entries, so each entry's activations serve R rows.  On by default with R = 1 (2 measured the same, 8 spills);
+// STRATA_Q4K_DOWN=0 turns it off, =2/4/8 picks R.  Engine, DFlash2 CLI, 512 tokens: code 284.6 -> 299.3 tok/s,
+// prose 172.3 -> 179.8, the same tokens.
+template<int R>
+__global__ void __launch_bounds__(256) native_down_q4k_s8_kernel(const unsigned long long* __restrict__ grp_ptr,
+                                                                 const int32_t* __restrict__ grp_start,
+                                                                 const int32_t* __restrict__ n_groups,
+                                                                 const int32_t* __restrict__ ent_dst,
+                                                                 const block_q8_1* __restrict__ hq, NativeExpertLayout L,
+                                                                 float* __restrict__ out) {
+    using S = S27<12>;
+    const int t = threadIdx.x & 7, rg = threadIdx.x >> 3;
+    const int base = blockIdx.x * (32 * R) + rg;
+    const int ng = *n_groups;
+    for (int g = blockIdx.y; g < ng; g += gridDim.y) {
+        const uint8_t* blob = (const uint8_t*) grp_ptr[g];
+        const float sd = L.tail_off ? ((const float*) (blob + L.tail_off))[2] : 1.0f;
+        typename S::W w[R][4];
+#pragma unroll
+        for (int i = 0; i < R; ++i) {
+            const int r = min(base + i * 32, (int) L.n_embd - 1);
+            const uint8_t* wr = blob + L.down_off + (size_t) r * L.d_row;
+#pragma unroll
+            for (int c = 0; c < 4; ++c) {
+                const int k = t + 8 * c;
+                w[i][c] = S::load(wr, k >> 4, 2 * (k & 15));
+            }
+        }
+        const int e0 = grp_start[g], e1 = grp_start[g + 1];
+        for (int e = e0; e < e1; ++e) {
+            const block_q8_1* x = hq + (size_t) e * 16;
+            float d[R][4];
+#pragma unroll
+            for (int c = 0; c < 4; ++c) {
+                const int k = t + 8 * c;
+#pragma unroll
+                for (int i = 0; i < R; ++i) d[i][c] = 0.0f + S::apply(w[i][c], x + (k >> 4) * 8, 2 * (k & 15));
+            }
+            const int dst = ent_dst[e];
+#pragma unroll
+            for (int i = 0; i < R; ++i) {
+                float v = (d[i][0] + d[i][2]) + (d[i][1] + d[i][3]);
+                v += __shfl_xor_sync(0xffffffffu, v, 4);
+                v += __shfl_xor_sync(0xffffffffu, v, 2);
+                v += __shfl_xor_sync(0xffffffffu, v, 1);
+                const int r = base + i * 32;
+                if (t == 0 && r < L.n_embd) out[(size_t) dst * L.n_embd + r] = v * sd;
+            }
+        }
+    }
+}
+int g_q4k_down = -1;   // native_expert_set_q4k_down (the bench); -1 = STRATA_Q4K_DOWN
+int q4k_down_rows() {
+    static const int m = [] { const char* v = std::getenv("STRATA_Q4K_DOWN"); return v ? std::atoi(v) : 1; }();
+    return g_q4k_down >= 0 ? g_q4k_down : m;
+}
+bool launch_down_q4k_s8(const NativeExpertLayout& L, int64_t gy, cudaStream_t s, const unsigned long long* grp_ptr,
+                        const int32_t* grp_start, const int32_t* n_groups, const int32_t* ent_dst, const block_q8_1* hq,
+                        float* out) {
+    const int R = q4k_down_rows();
+    if (R <= 0 || L.d_type != 12 || L.n_ff != 512 || L.had_block > 0) return false;
+    const unsigned gx = (unsigned) ((L.n_embd + 32 * R - 1) / (32 * R));
+    const dim3 grid(gx, (unsigned) gy);
+    switch (R) {
+        case 1: native_down_q4k_s8_kernel<1><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;
+        case 2: native_down_q4k_s8_kernel<2><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;
+        case 4: native_down_q4k_s8_kernel<4><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;
+        default: native_down_q4k_s8_kernel<8><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;
+    }
+    return true;
+}
+
 template<int TD>
 void launch_down(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, const int32_t* grp_start,
                  const int32_t* n_groups, const int32_t* ent_dst, const block_q8_1* hq, const NativeExpertLayout& L,
@@ -5070,6 +5151,7 @@ int sm75_down_em(int em0, int64_t cap_groups) {
 int sm75_down_em(int em0, int64_t) { return em0; }
 #endif
 
+void native_expert_set_q4k_down(int rows) { g_q4k_down = rows; }
 void native_expert_set_mode(int mode, int phase) {
 #if STRATA_EXP_LAYOUTS
     g_exp_mode = mode;
@@ -5355,6 +5437,7 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
     } else
 #undef STRATA_D_AMD
 #endif
+    if (!launch_down_q4k_s8(L, gy, s, grp_ptr, grp_start, n_groups, ent_dst, hq, out))   // STRATA_Q4K_DOWN=R (Qwen4)
     if (!expdec_down(L, gy, cap_groups, s, grp_ptr, grp_start, n_groups, ent_dst, hq, out))   // STRATA_EXPDEC=1
     switch (L.d_type) {
 #define STRATA_DOWN(T) case T: launch_down<T>(gd, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out); break;

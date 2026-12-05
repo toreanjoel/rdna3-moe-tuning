@@ -87,6 +87,8 @@ void native_grouped_set_v1(bool v1);
 /// The bench only: the AMD kernel layout (STRATA_EXP_MODE values; -1 = the environment's) and the phase
 /// (0 all, 1 gate/up + SwiGLU + quantize, 2 down).
 void native_expert_set_mode(int mode, int phase);
+// rdna3-moe-tuning: the Q4_K n_ff-512 down kernel's rows per 8-lane group (0 off; -1 = STRATA_Q4K_DOWN), for the bench
+void native_expert_set_q4k_down(int rows);
 
 /// APR (prism.hadamard): y = H_block (signs * x) per block of `block` values of each of `rows` rows of `width`
 /// (x == y allowed).  `signs`: a device vector of `width` signs, or nullptr (identity).  The same floats as the CPU's

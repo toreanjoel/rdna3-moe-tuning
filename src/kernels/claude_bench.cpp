@@ -177,6 +177,18 @@ int main(int argc, char** argv) {
                 double md = 0, mr = 0; for (size_t i = 0; i < a.size(); ++i) { md = std::max(md, (double) std::fabs(a[i] - b[i])); mr = std::max(mr, (double) std::fabs(a[i])); }
                 char nm[96]; std::snprintf(nm, 96, "rdna %s T%d (rel %.1e)", s.name, T, md / (mr + 1e-30));
                 report(nm, timeit(reps, 200, [&](int r) { if (s.type == 14) K::rdna_q6k_mmvq(w[r], xq, y, s.nin, s.nout, T, st); else K::rdna_kq_mmvq(s.type, w[r], xq, y, s.nin, s.nout, T, st); }), (double) wb);
+                // BENCH_KQR=R: the K-quant kernel with R rows a wave against one, bitwise and timed (4+ columns)
+                const int kqr = std::getenv("BENCH_KQR") ? std::atoi(std::getenv("BENCH_KQR")) : 0;
+                if (kqr > 1 && s.type != 14 && T >= 4) {
+                    K::rdna_kq_set_rows(kqr);
+                    K::rdna_kq_mmvq(s.type, w[0], xq, y1, s.nin, s.nout, T, st);
+                    std::vector<float> c((size_t) T * s.nout);
+                    ck(cudaMemcpy(c.data(), y1, c.size() * 4, cudaMemcpyDeviceToHost), "c");
+                    const bool same = std::memcmp(b.data(), c.data(), c.size() * 4) == 0;
+                    char nr[96]; std::snprintf(nr, 96, "  R%d %s T%d (%s)", kqr, s.name, T, same ? "bitwise" : "DIFFERS");
+                    report(nr, timeit(reps, 200, [&](int r) { K::rdna_kq_mmvq(s.type, w[r], xq, y, s.nin, s.nout, T, st); }), (double) wb);
+                    K::rdna_kq_set_rows(1);
+                }
             }
             for (void* p : w) cudaFree(p);
         }

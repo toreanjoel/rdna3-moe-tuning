@@ -7,7 +7,7 @@ come from system RAM.
 
 | tok/s, one RX 7900 XTX | file size vs 24 GB VRAM | decode English 4K / 32K | decode code 4K / 32K | prompt reading, English 4K / 32K |
 |---|---|---|---|---|
-| **Qwen4-35B-A3B UD-IQ4_XS**, this engine | 20.5 GB, fits | **196 / 193** | **255 / 228** | **3,828 / 4,946** |
+| **Qwen4-35B-A3B UD-IQ4_XS**, this engine | 20.5 GB, fits | **202 / 205** | **271 / 238** | **3,961 / 4,943** |
 | **Qwen4-35B-A3B UD-Q5_K_M**, this engine | 27 GB, 81% of experts in VRAM | **155 / 144** | **167 / 162** | **3,604 / 4,877** |
 | **Qwen3.8-Flash-Next IQ3_S** (125B), this engine | 82 GB, 3-4x the VRAM | **138 / 124** | **158 / 152** | 1,904 / 3,594 |
 | *For comparison, llama.cpp v1.1.1 + MTP (same files, same card):* | | | | |
@@ -114,9 +114,9 @@ hit VRAM.
 |---|---|---|---|
 | llama.cpp v1.1.1 + MTP, Q5_K_M (`--n-cpu-moe 8`) | 66 / 63 | 71 / 67 | 1,632 / 1,546 |
 | **this engine, Q5_K_M** | **155 / 144** | **167 / 162** | **3,604 / 4,877** |
-| this engine, IQ4_XS (fits in VRAM; DFlash2 drafts) | 196 / 193 | 255 / 228 | 3,828 / 4,946 |
+| this engine, IQ4_XS (fits in VRAM; DFlash2 drafts) | 202 / 205 | 271 / 238 | 3,961 / 4,943 |
 
-Q5_K_M has 0.9% lower perplexity than IQ4_XS (English -2.8%), at 65-80% of its decode speed (IQ4_XS drafts with DFlash2, Q5_K_M with the MTP head). Details, the split
+Q5_K_M has 0.9% lower perplexity than IQ4_XS (English -2.8%), at 62-77% of its decode speed (IQ4_XS drafts with DFlash2, Q5_K_M with the MTP head). Details, the split
 and how to reproduce it: [`docs/rdna3-log/Q5_K_M.md`](docs/rdna3-log/Q5_K_M.md).
 
 ## Is it correct?
