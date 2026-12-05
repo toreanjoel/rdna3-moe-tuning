@@ -2204,13 +2204,18 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             } catch (const std::exception& e) { err = "verify router: " + std::string(e.what()); return false; }
 #if defined(STRATA_HIP_GFX906)
         } else if (dec_batch) {
+#else
+        } else if (dec_batch && n > 1 && !(NE == 512 && K == 10) &&
+                   [] { const char* v = std::getenv("STRATA_ROUTE_WINDOW"); return v == nullptr || v[0] != '0'; }()) {   // =0: per token
+            // rdna3 fork: every shape but Flash-Next's 512 x 10 (Qwen4-35B-A3B's 256 x 8, the Coder's 256) - the per-token
+            // loop below cost 1.9 ms of a 13.6 ms Qwen4 window on the 7900 XTX (STRATA_VERIFY_PROFILE, 2026-12-05)
+#endif
             // gfx906: the Coder's 256-expert router (the native router is 512 x 10 only) for the whole window in one
             // multi-column BF16 projection and one top-k, bitwise the per-token calls (route_window_parity); ~3 ms
             // of a ~55 ms verify window on 2x MI50.  STRATA_ROUTE_PER_TOKEN=1: the per-token calls.
             if (!moe_route_window(wt, g, l, K, ss.moe, mixed_ + tb * N, logits_ + tb * NE, ids_ + tb * K, w_ + tb * K, n,
                                   cs, err))
                 return false;
-#endif
         } else
         for (int t = tb; t < te; ++t) {
             MoEBuffers mb = ss.moe;
