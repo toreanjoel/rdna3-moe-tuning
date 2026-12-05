@@ -185,6 +185,106 @@ builds with `STRATA_NO_HSA` and `STRATA_REFILL_SDMA=1` silently stays on `hipMem
 
 Fork notes: [`AIBOX_RDNA3.txt`](AIBOX_RDNA3.txt), [`docs/AIBOX_FORK.txt`](docs/AIBOX_FORK.txt). License: MIT, as upstream.
 
+
+### Two models on one engine: Qwen3.8-Flash-Next and Qwen4-35B-A3B
+
+This fork runs two models on one RX 7900 XTX from one source tree. Each model shape gets its own engine binary, and the
+launcher picks the right one.
+
+| | Qwen3.8-Flash-Next | Qwen4-35B-A3B |
+|---|---|---|
+| Size | 125B, mixture of experts | 35B (3B active per token), mixture of experts |
+| File here | IQ3_S (82 GB) | Unsloth UD-IQ4_XS (32 GB: 20.5 GB model + 11.5 GB n-gram table) |
+| Where the experts live | system RAM, the most used ones cached in VRAM | all 10,240 of them in VRAM |
+| Engine binary | `engine/strata` | `engine/strata-qwen4-35b` |
+| Setup name | `iq3-1gpu` (the default) | `qwen4-1gpu` |
+| Decode, English / code, 4K prompt | 138 / 158 tok/s | 174 / 193 tok/s |
+| Strongest at | hard coding, science (GPQA, FrontierCode) | agent tasks, speed, long context |
+
+**Commands.** The launcher is `~/work/rdna3/strata-rdna3.sh` (outside this repository). Only one model fits on the card
+at a time, so starting one stops the other.
+
+```sh
+# Qwen3.8-Flash-Next (as before)
+./strata-rdna3.sh serve                 # http://127.0.0.1:8080/v1, model "qwen-flash-iq3"
+./strata-rdna3.sh bench                 # rdna3/bench.py, 8K and 32K
+
+# Qwen4-35B-A3B
+./strata-rdna3.sh qwen4 setup           # once: ~34 GB download, convert, pack, MTP head, build (~10 min after the download)
+./strata-rdna3.sh qwen4 serve           # http://127.0.0.1:8080/v1, model "qwen4-35b-a3b"
+./strata-rdna3.sh qwen4 build           # rebuild engine/strata-qwen4-35b after a code change
+
+# both
+./strata-rdna3.sh stop | status | monitor
+SETUP=qwen4-1gpu ./strata-rdna3.sh <command>   # the same as "qwen4 <command>"
+```
+
+Ask it the usual way (any OpenAI-compatible client works):
+
+```sh
+curl http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' -d '{
+  "model": "qwen4-35b-a3b", "messages": [{"role": "user", "content": "Hello"}],
+  "chat_template_kwargs": {"enable_thinking": false}}'
+```
+
+**How fast, against llama.cpp on the same file** (llama.cpp v1.1.1 built for gfx1100 with rocWMMA flash attention, all
+layers on the GPU; its own MTP drafter with `--spec-type draft-mtp`; `rdna3/llamacpp-serve.sh`). Measured 2026-12-05 with
+`rdna3/xbench.py`: the same prompts for both, the median of 3-5 runs, 256 output tokens, temperature 0.
+
+| Qwen4-35B-A3B, tok/s | decode English 4K / 32K | decode code 4K / 32K | prefill 4K / 32K |
+|---|---|---|---|
+| llama.cpp v1.1.1 | 74 / 69 | 74 / 69 | 2,866 / 2,492 |
+| llama.cpp v1.1.1 + MTP | 97 / 90 | 113 / 99 | 2,703 / 2,307 |
+| **this engine** | **174 / 171** | **193 / 183** | **3,993 / 5,515** |
+
+That is 1.8-1.9x llama.cpp's decode with MTP, and 2.4x its prefill at 32K. Decode barely slows from 4K to 32K.
+
+<p align="center"><img src="docs/rdna3-log/img/compare-qwen4-35b-a3b.png" width="80%" alt="Qwen4-35B-A3B: llama.cpp against this engine"></p>
+
+**How it stacks.** Both models are the same architecture family (`qwen4exp`): linear-attention (GDN) and full-attention
+layers in a 3:1 pattern, four-stream hyper-connections, an n-gram lookup table, mixture-of-experts layers and an MTP
+draft head. Qwen4-35B-A3B is the narrower shape (2048 wide instead of 2560, 256 experts instead of 512, 8 used per
+token instead of 10), so the same kernels serve it once their sizes come from the model:
+
+```mermaid
+flowchart LR
+  subgraph prep["Qwen4: once (qwen4 setup)"]
+    G["Unsloth GGUF<br/>merged tensors, MTP inside"] --> C["tools/qwen4_strata_gguf.py<br/>split tensors byte-exactly"]
+    C --> P["tools/iq_pack.py<br/>pack + BF16 small weights"]
+    M["MTP GGUF (Q8_0)"] --> R["tools/qwen4_mtp_rt.py<br/>MTP runtime folder"]
+  end
+  subgraph src["one source tree"]
+    S["kernels sized by<br/>core/geometry.hpp"] -->|STRATA_GEOMETRY=FLASH_NEXT| E1["engine/strata"]
+    S -->|STRATA_GEOMETRY=QWEN4_35B| E2["engine/strata-qwen4-35b"]
+  end
+  P --> E2
+  R --> E2
+  E1 --> SV["serve/server.py<br/>OpenAI + Anthropic API"]
+  E2 --> SV
+```
+
+Flash-Next is not changed by this: the binary built from this tree gives byte-identical log-probabilities on 4,995
+positions and the same tokens on an 8K prompt as the one before the port.
+
+**Is it correct?** Every position of a fixed 5,000-token text set was scored by both engines on the same tokens
+(`tools/quant_quality.py`, `rdna3/llama_logpos.cpp`). The most likely next token is the same at 92.4% of positions, and at
+every position where llama.cpp is at least 80% sure, in code, docs, English and other languages. Perplexity is 6.40 here
+and 6.34 in llama.cpp. Details, and the one known rounding difference, are in
+[`docs/rdna3-log/QUALITY.md`](docs/rdna3-log/QUALITY.md).
+
+**The running record.** Every tune is measured and kept, including the ones that did not help:
+[`docs/rdna3-log/LOG.md`](docs/rdna3-log/LOG.md) has the decisions, [`TABLE.md`](docs/rdna3-log/TABLE.md) every result,
+and `docs/rdna3-log/img/` the charts. After a change, run `rdna3/q4ab.sh "label" "ENV=1" "--flag"` (it serves, measures
+and records), then `.venv/bin/python docs/rdna3-log/plot.py` to redraw the charts.
+
+<p align="center"><img src="docs/rdna3-log/img/progress-qwen4-35b-a3b.png" width="80%" alt="Qwen4-35B-A3B: every benchmark run"></p>
+
+**Adding another model of this family** (another Qwen4 size, a fine-tune): add its shape to `include/strata/core/geometry.hpp`
+and a `STRATA_GEOMETRY` value in `CMakeLists.txt`, set its n-gram constants in `include/strata/kernels/ngram.hpp` and
+`src/kernels/ngram.cpp`, write a `rdna3/configs/<name>.json`, and check it with `rdna3/llama_logpos.cpp` against
+llama.cpp. A model of a different family (DeepSeek, GLM, Mixtral-style) needs its own layer code; the expert cache,
+the planner, the MTP drafting and these benchmark tools carry over.
+
 ---
 
 Strata runs **[Qwen3.8-Flash-Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next)**, a 125-billion-parameter model that

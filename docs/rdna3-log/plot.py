@@ -51,7 +51,10 @@ def compare(model, rows, colors):
     latest = {}
     for r in rows:   # later lines win: the latest measurement of each (label, kind, length)
         latest[(r["label"], r["kind"], r["length"])] = r
-    labels = [l for l in colors if any(k[0] == l for k in latest)]
+    feat = json.loads((HERE / "featured.json").read_text()).get(model) if (HERE / "featured.json").is_file() else None
+    labels = [l for l in (feat or colors) if any(k[0] == l for k in latest)]
+    colors = {l: (engine_color(next(r for r in rows if r["label"] == l)) if len(labels) <= 2 else SERIES[i])
+              for i, l in enumerate(labels)}   # fixed order of the featured list, never cycled
     cells = sorted({(k[1], k[2]) for k in latest}, key=lambda c: (c[0], c[1]))
     fig, axes = plt.subplots(1, 2, figsize=(12, 0.5 * len(cells) * len(labels) + 2.2))
     for ax, metric, title in ((axes[0], "decode_tps", "Decode, tok/s (higher is better)"),
@@ -77,9 +80,10 @@ def compare(model, rows, colors):
         ax.tick_params(axis="y", length=0)
         ax.set_title(title)
     handles = [plt.Rectangle((0, 0), 1, 1, color=colors[l]) for l in labels]
-    fig.legend(handles, labels, loc="upper center", ncol=min(4, len(labels)), frameon=False,
-               bbox_to_anchor=(0.5, 1.0))
-    fig.suptitle(f"{model}: latest result per engine / config", x=0.01, ha="left", y=1.04, fontweight="bold")
+    fig.suptitle(f"{model}: llama.cpp against this engine (latest run of each)", x=0.01, ha="left", y=1.08,
+                 fontweight="bold")
+    fig.legend(handles, labels, loc="lower left", ncol=min(4, len(labels)), frameon=False,
+               bbox_to_anchor=(0.01, 0.98))
     fig.text(0.01, -0.02, "RX 7900 XTX (gfx1100). Median of repeats; 256 output tokens, temperature 0, thinking off; "
              "the three secret codes must be returned. Source: docs/rdna3-log/results.jsonl", color=MUTED, fontsize=8)
     fig.tight_layout()
@@ -87,32 +91,44 @@ def compare(model, rows, colors):
     plt.close(fig)
 
 
+ENGINE_COLORS = {"llama.cpp": SERIES[1], "strata": SERIES[0]}   # colour follows the engine, not the run
+
+
+def engine_color(r):
+    return ENGINE_COLORS["llama.cpp"] if r["engine"].startswith("llama.cpp") else ENGINE_COLORS["strata"]
+
+
 def progress(model, rows, colors):
-    series = defaultdict(list)
-    for i, r in enumerate(rows):
-        if r.get("decode_tps"):
-            series[(r["label"], r["kind"], r["length"])].append((i, r))
-    if not series:
+    """Small multiples, one panel per (kind, length): every run of this model in order, as bars."""
+    runs = list(dict.fromkeys((r["date"], r["label"]) for r in rows))   # one x step per run, in record order
+    cells = sorted({(r["kind"], r["length"]) for r in rows if r.get("decode_tps")})
+    if not runs or not cells:
         return
-    order = list(dict.fromkeys(r["date"] + " " + r["label"] for r in rows))   # one x step per run
-    fig, ax = plt.subplots(figsize=(12, 4.8))
-    styles = {}
-    for (label, kind, n), pts in sorted(series.items()):
-        style = "-" if kind == "english" else "--"
-        xs = [order.index(r["date"] + " " + r["label"]) for _, r in pts]
-        ys = [r["decode_tps"] for _, r in pts]
-        ax.plot(xs, ys, style, color=colors[label], linewidth=2, marker="o", markersize=6,
-                markeredgecolor=SURF, markeredgewidth=2)
-        ax.annotate(f"{label} {kind} {klen(n)}: {ys[-1]:.0f}", (xs[-1], ys[-1]), xytext=(6, 0),
-                    textcoords="offset points", va="center", fontsize=8, color=INK2)
-        styles[label] = colors[label]
-    ax.set_xticks(range(len(order)), [o[5:16].replace("T", " ") + "\n" + o.split(" ", 1)[1] for o in order],
-                  fontsize=7, rotation=0)
-    ax.set_xlim(-0.3, len(order) - 0.3 + max(1.5, len(order) * 0.35))
-    ax.set_ylim(0, None)
-    ax.set_ylabel("decode tok/s")
-    ax.set_title(f"{model}: decode over time (solid = English prose, dashed = Python code)")
-    fig.text(0.01, -0.02, "Each x step is one benchmark run (date, label). Source: docs/rdna3-log/results.jsonl",
+    by = {(r["date"], r["label"], r["kind"], r["length"]): r for r in rows}
+    fig, axes = plt.subplots(len(cells), 1, figsize=(max(9, 0.62 * len(runs) + 3), 2.3 * len(cells) + 1.6), sharex=True)
+    axes = [axes] if len(cells) == 1 else list(axes)
+    vmax = max(r["decode_tps"] for r in rows if r.get("decode_tps"))
+    for ax, (kind, n) in zip(axes, cells):
+        for x, (d, lab) in enumerate(runs):
+            r = by.get((d, lab, kind, n))
+            if not r or not r.get("decode_tps"):
+                continue
+            v = r["decode_tps"]
+            ax.bar(x, v, width=0.72, color=engine_color(r), edgecolor=SURF, linewidth=2)
+            ax.text(x, v + vmax * 0.02, f"{v:.0f}", ha="center", va="bottom", fontsize=7.5, color=INK2)
+        ax.set_ylim(0, vmax * 1.2)
+        ax.set_ylabel("tok/s", fontsize=8)
+        ax.set_title(f"decode, {'English prose' if kind == 'english' else 'Python code'}, {klen(n)} prompt",
+                     fontsize=10, pad=4)
+        ax.grid(axis="x", visible=False)
+    axes[-1].set_xticks(range(len(runs)), [lab for _, lab in runs], rotation=40, ha="right", fontsize=7.5)
+    handles = [plt.Rectangle((0, 0), 1, 1, color=c) for c in ENGINE_COLORS.values()]
+    fig.legend(handles, ["llama.cpp", "Strata RDNA3 fork"], loc="upper right", ncol=2, frameon=False,
+               bbox_to_anchor=(0.99, 1.0))
+    fig.suptitle(f"{model}: every benchmark run, in order (higher is better)", x=0.01, ha="left", y=0.995,
+                 fontweight="bold")
+    fig.text(0.01, -0.01, "Median of the run's repeats; 256 output tokens, temperature 0, thinking off. Each bar is "
+             "one run of rdna3/xbench.py; decisions in docs/rdna3-log/LOG.md. Source: docs/rdna3-log/results.jsonl",
              color=MUTED, fontsize=8)
     fig.tight_layout()
     fig.savefig(IMG / f"progress-{model}.png", dpi=150, bbox_inches="tight")
