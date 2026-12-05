@@ -1,26 +1,34 @@
 # rdna3-moe-tuning
 
 Fast local inference of big mixture-of-experts models on **one AMD RX 7900 XTX** (24 GB, gfx1100), tuned kernel by
-kernel and measured at every step. Two models run from one source tree today, and the engine is built so more can be
-added:
+kernel and measured at every step. One source tree runs two models, each at the quant that suits it, and the engine
+is built so more can be added. When a model is bigger than the card, the most used experts stay in VRAM and the rest
+come from system RAM.
 
-| tok/s, one RX 7900 XTX | decode English 4K / 32K | decode code 4K / 32K | prompt reading 4K / 32K |
-|---|---|---|---|
-| **Qwen4-35B-A3B** UD-IQ4_XS, this engine | **190 / 184** | **211 / 202** | **4,001 / 5,320** |
-| Qwen4-35B-A3B UD-IQ4_XS, llama.cpp v1.1.1 + MTP (same file, same card) | 97 / 90 | 113 / 99 | 2,703 / 2,307 |
-| **Qwen3.8-Flash-Next** IQ3_S (125B, 82 GB; 3-4x larger than VRAM), this engine | **138 / 124** | **158 / 152** | 1,904 / 3,594 |
+| tok/s, one RX 7900 XTX | file size vs 24 GB VRAM | decode English 4K / 32K | decode code 4K / 32K | prompt 4K / 32K |
+|---|---|---|---|---|
+| **Qwen4-35B-A3B UD-IQ4_XS**, this engine | 20.5 GB, fits | **190 / 184** | **211 / 202** | **4,001 / 5,320** |
+| **Qwen4-35B-A3B UD-Q5_K_M**, this engine | 27 GB, 81% of experts in VRAM | **155 / 144** | **167 / 162** | **3,604 / 4,877** |
+| **Qwen3.8-Flash-Next IQ3_S** (125B), this engine | 82 GB, 3-4x the VRAM | **138 / 124** | **158 / 152** | 1,904 / 3,594 |
+| *For comparison, llama.cpp v1.1.1 + MTP (same files, same card):* | | | | |
+| Qwen4-35B-A3B UD-IQ4_XS | | 97 / 90 | 113 / 99 | 2,703 / 2,307 |
+| Qwen4-35B-A3B UD-Q5_K_M (`--n-cpu-moe 8`) | | 66 / 63 | 71 / 67 | 1,632 / 1,546 |
 
-Measured 2026-12-05 at the daily tune below, the median of 5 runs, 256 output tokens, temperature 0
-([how](docs/rdna3-log/NEXT.md#test-a-change)). Short prompts on Qwen4 decode at ~225-230 tok/s.
+Measured 2026-12-05 at the daily tune below, the median of 5 runs (llama.cpp: 3 on Q5_K_M), 256 output tokens,
+temperature 0 ([how](docs/rdna3-log/NEXT.md#test-a-change)). Short prompts on Qwen4 IQ4_XS decode at ~225-230 tok/s.
 
-<p align="center"><img src="docs/rdna3-log/img/compare-qwen4-35b-a3b.png" width="80%" alt="Qwen4-35B-A3B: llama.cpp against this engine"></p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/rdna3-log/img/qwen4-q5km-dark.png">
+  <img src="docs/rdna3-log/img/qwen4-q5km-light.png" alt="Qwen4-35B-A3B Q5_K_M on one RX 7900 XTX: llama.cpp against this engine">
+</picture>
 
 ## Quick start
 
 ```sh
 cd ~/work/rdna3
 ./strata-rdna3.sh serve            # Qwen3.8-Flash-Next  -> http://127.0.0.1:8080/v1, model "qwen-flash-iq3"
-./strata-rdna3.sh qwen4 serve      # Qwen4-35B-A3B        -> http://127.0.0.1:8080/v1, model "qwen4-35b-a3b"
+./strata-rdna3.sh qwen4 serve      # Qwen4-35B-A3B IQ4_XS -> http://127.0.0.1:8080/v1, model "qwen4-35b-a3b"
+SETUP=qwen4q5-1gpu ./strata-rdna3.sh serve   # Qwen4-35B-A3B Q5_K_M (set up as in docs/rdna3-log/Q5_K_M.md)
 ./strata-rdna3.sh stop | status | monitor
 ```
 
@@ -59,18 +67,18 @@ its header).
 `./strata-rdna3.sh perf` serves at 3,000 MHz core instead (Flash-Next ~+7%, at the power cap with coil whine); a plain
 `serve` goes back to the daily tune.
 
-## The two models
+## The models
 
-| | Qwen3.8-Flash-Next | Qwen4-35B-A3B |
-|---|---|---|
-| Size | 125B, mixture of experts | 35B (3B active per token), mixture of experts |
-| File | GSQ-RCO IQ3_S (82 GB) | Unsloth UD-IQ4_XS (32 GB: 20.5 GB model + 11.5 GB n-gram table) |
-| Where the experts live | system RAM, the most used ones cached in VRAM (~90% hit rate), misses computed on the CPU | all 10,240 in VRAM |
-| Engine binary | `engine/strata` | `engine/strata-qwen4-35b` |
-| Settings | `rdna3/configs/iq3-1gpu.json` (default) | `rdna3/configs/qwen4-1gpu.json` |
-| Strongest at | hard coding, science | agent tasks, speed, long context |
+| | Qwen3.8-Flash-Next, IQ3_S | Qwen4-35B-A3B, IQ4_XS | Qwen4-35B-A3B, Q5_K_M |
+|---|---|---|---|
+| Size | 125B, mixture of experts | 35B (3B active per token), mixture of experts | same model |
+| File | GSQ-RCO IQ3_S (82 GB) | Unsloth UD-IQ4_XS (32 GB: 20.5 GB model + 11.5 GB n-gram table) | Unsloth UD-Q5_K_M (42 GB: 27 GB model + 15.4 GB n-gram table) |
+| Where the experts live | system RAM, the most used ones cached in VRAM (~90% hit rate), misses computed on the CPU | all 10,240 in VRAM | the 8,320 most used in VRAM (99.6% hit rate), the rest read over PCIe |
+| Engine binary | `engine/strata` | `engine/strata-qwen4-35b` | `engine/strata-qwen4-35b` |
+| Settings | `rdna3/configs/iq3-1gpu.json` (default) | `rdna3/configs/qwen4-1gpu.json` | `rdna3/configs/qwen4q5-1gpu.json` |
+| Strongest at | hard coding, science | agent tasks, speed, long context | the same, a little closer to the full model (perplexity -0.9%) |
 
-Both are the same architecture family (`qwen4exp`): linear-attention (GDN) and full-attention layers in a 3:1 pattern,
+Both models are the same architecture family (`qwen4exp`): linear-attention (GDN) and full-attention layers in a 3:1 pattern,
 four-stream hyper-connections, an n-gram lookup table, mixture-of-experts layers, and an MTP head that drafts tokens
 ahead for the big model to check in one pass. Qwen4 is the narrower shape (2048 wide instead of 2560, 256 experts
 instead of 512, 8 used per token instead of 10), so the same kernels serve both once their sizes come from the model:
@@ -106,11 +114,6 @@ hit VRAM.
 
 Q5_K_M has 0.9% lower perplexity than IQ4_XS (English -2.8%), at about 80% of its decode speed. Details, the split
 and how to reproduce it: [`docs/rdna3-log/Q5_K_M.md`](docs/rdna3-log/Q5_K_M.md).
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/rdna3-log/img/qwen4-q5km-dark.png">
-  <img src="docs/rdna3-log/img/qwen4-q5km-light.png" alt="Qwen4-35B-A3B Q5_K_M on one RX 7900 XTX: llama.cpp against this engine">
-</picture>
 
 ## Is it correct?
 
