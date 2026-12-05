@@ -1,6 +1,6 @@
 # Where things stand, how to run and test them, what to try next
 
-Branch `qwen4-35b` (local), 2026-12-05. Measured on one RX 7900 XTX at the daily tune (2,300 / 1,400 MHz, -50 mV,
+Branch `main` (local; the work of 2026-12-05, 16 commits on top of upstream 6c2cd28b). Measured on one RX 7900 XTX at the daily tune (2,300 / 1,400 MHz, -50 mV,
 294 W), 5 repeats, 256 output tokens, temperature 0 - see [LOG.md](LOG.md) for every step, [QUALITY.md](QUALITY.md) for
 the correctness checks, [TABLE.md](TABLE.md) and `img/` for every result.
 

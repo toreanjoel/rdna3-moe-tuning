@@ -83,9 +83,14 @@ install() {
   groups | grep -qw render || echo "warning: $USER is not in the render group (sudo usermod -aG render,video $USER, then log in again)"
 
   say "source at $PIN"
-  [ -d "$SRC/.git" ] || git clone "$REPO" "$SRC"
-  git -C "$SRC" fetch --depth 1 origin "$PIN" 2>/dev/null || git -C "$SRC" fetch origin
-  git -C "$SRC" checkout -q "$PIN"
+  # a fresh clone starts at PIN; an existing checkout keeps its branch (main carries the local work: patches, Qwen4)
+  if [ ! -d "$SRC/.git" ]; then
+    git clone "$REPO" "$SRC"
+    git -C "$SRC" fetch --depth 1 origin "$PIN" 2>/dev/null || git -C "$SRC" fetch origin
+    git -C "$SRC" checkout -q "$PIN"
+  else
+    echo "keeping the existing checkout: $(git -C "$SRC" rev-parse --abbrev-ref HEAD) $(git -C "$SRC" rev-parse --short HEAD)"
+  fi
 
   say "model"
   mkdir -p "$D/models"
@@ -219,7 +224,11 @@ bench() {
 build_engine() {
   local here; here=$(cd "$(dirname "$0")" && pwd)
   cd "$SRC"
+  # the patches are committed on main since 2026-12-05 (commit 6cbc289f): skip them when the checkout already has that
+  local have_patches=0
+  git -C "$SRC" merge-base --is-ancestor 6cbc289f HEAD 2>/dev/null && have_patches=1
   for p in "$here"/patches/*.patch; do
+    [ "$have_patches" = 1 ] && break
     [ -e "$p" ] || continue
     if git apply --reverse --check "$p" 2>/dev/null; then echo "patch already in: $(basename "$p")"
     else git apply "$p" && echo "patch applied: $(basename "$p")" || { echo "patch failed: $p"; exit 1; }; fi
