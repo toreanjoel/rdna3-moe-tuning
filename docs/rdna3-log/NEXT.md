@@ -55,6 +55,43 @@ an output-changing step needs the llama.cpp quality check; a change to shared co
 (teacher-forced log-probabilities byte-identical to `../logs/strata.pre-qwen4`, and the same tokens on an 8K prompt - the
 commands are in the session that made QUALITY.md: `quant_quality.py run` with the iq3-1gpu config and both binaries).
 
+## Next up: DFlash2 in the engine (step 2)
+
+Step 1 (2026-12-05, [DFLASH.md](DFLASH.md)) measured the public DFlash2 drafter on Qwen4. It projects code at ~275-315 tok/s
+(now 211-223) and English at ~205 (now 190-195). The weights are already in `data/models/Qwen4-35B-A3B/dflash2/`. The
+reference implementation is satellitedown/qwengine (`src/kernels/dflash/dflash.cu`, `src/model/forward.cpp` `dflash_*`,
+Apache-2.0: keep its notice on adapted code). `rdna3/dflash/sim.py` is a working numpy reference to check the HIP kernels
+against, row for row.
+
+The plan, in order:
+
+1. **Loader + converter.** Write a `tools/dflash_rt.py` that turns `model.safetensors` into a runtime folder. The
+   projections go to Q8_0 (~0.28 GB); the norms, conv kernels and selector stay BF16. The selector codebooks are 2 x 127
+   MB, and only gathered rows are read, so they can stay in RAM or VRAM. Add a `--dflash DIR` flag that replaces `--mtp`.
+2. **Tap capture in verify.** After the attention hyper-connection read of layers 20 / 24 / 28 / 32 / 36, copy the
+   mixed 2048-vector of each window row into a `[rows][5][2048]` buffer. That is 5 small copy kernels per window. Only
+   the accepted rows enter the context.
+3. **Context ring.** For each accepted row: `fc` (10240 -> 2048), `hidden_norm`, then per drafter layer k/v, `k_norm` and
+   RoPE (theta 1e7). These are written into a 2048-slot ring per layer (5 x 2 x 2048 x 256 x 2 B = 10 MB).
+4. **Drafter pass.** This is 8 rows (the anchor + 7 `<|MASK|>`).
+   - Per layer: the norm, the dynamic 2-tap grouped conv, qkv, causal sliding-window GQA over ring + block, o_proj, the
+     conv + residual, then the same around the SwiGLU MLP.
+   - The existing Q8_0 GEMV kernels serve all of it; only the conv, the attention and the selector are new.
+   - Head: the final norm, then the **existing 65K draft head** (`--mtp` already loads it), then top-16 and the selector
+     walk (1 block).
+   - Capture it all in the HIP graph.
+5. **Adaptive window.** Choose 3-7 drafts per round from the drafter's top-1 probabilities, like `--spec-min-p`: stop
+   where the cumulative probability falls below a threshold. Tune the threshold on q4quick (code + prose), because the
+   target is the best of both columns in DFLASH.md.
+6. **Check and record.**
+   - Same tokens as without the drafter (greedy is exact by construction; compare with `q4quick.sh ref`).
+   - Draft acceptance against sim.py's numbers.
+   - `REPEATS=5 rdna3/q4ab.sh "dflash2" ...` into the running record.
+   - Then the 32K lengths and the VRAM at 128K / 256K context.
+
+Watch: the drafter's real cost per round (budget ~1.2 ms; if it is much more, start with fewer kernels: fuse the conv
+into the GEMV prologue). The ~1.6 ms per extra verify row is now worth more to cut, because DFlash2 uses wider windows.
+
 ## What to try next, most promising first
 
 The measured budget of a Qwen4 decode round (2.43 tokens): **~10.8 ms** = ~6.7 ms of kernels running + ~2.7 ms for the
