@@ -417,6 +417,7 @@ opt-in `STRATA_DF_PLE=1` does the window in 8 launches with the same arithmetic.
 | `STRATA_VERIFY_EARLY_PLE_FLAG=1` | -0.9% |
 | `STRATA_QFUSE_HC=1`, `STRATA_FUSE_HITS=1` (gfx12 defaults) | +-0 / -0.3% |
 | `STRATA_DF2_ATTN_CHUNK=32` | the engine aborts ("corrupted size vs. prev_size") while capturing the 5-row window; a bug, left off |
+| window rule at temperature 1, CLI, seeds 1-3 (mean code / prose tok/s): min-p 0.4 (default) 300.7 / 193.1; `--draft-conf 0.3` 296.0 / 204.1; min-p 0.3 292.7 / 190.0; `--spec 8 --draft-cap 8` 291.5 / 189.8 | no clear winner. Even with a fixed seed the text changes with the window (the sampled row's numbers move a little), so 3 seeds are not enough; `--draft-conf 0.3` on prose (+6%) is worth a longer run |
 
 Two things measured on the way:
 
