@@ -1,20 +1,77 @@
 # Where things stand, how to run and test them, what to try next
 
 Branch `main` of github.com/toreanjoel/rdna3-moe-tuning (one project for every model; upstream Strata parts this box does not use were removed on 2026-12-05). Measured on one RX 7900 XTX at the daily tune (2,300 / 1,400 MHz, -50 mV,
-294 W), 5 repeats, 256 output tokens, temperature 0 - see [LOG.md](LOG.md) for every step, [QUALITY.md](QUALITY.md) for
+294 W), 5 repeats, 256 output tokens, greedy (temperature 0) unless a row says otherwise - see [LOG.md](LOG.md) for every step, [QUALITY.md](QUALITY.md) for
 the correctness checks, [TABLE.md](TABLE.md) and `img/` for every result.
 
 | tok/s | decode English 4K / 32K | decode code 4K / 32K | prompt English 4K / 32K |
 |---|---|---|---|
 | Qwen3.8-Flash-Next IQ3_S (unchanged, byte-identical to before the port) | 138 / 124 | 158 / 152 | 1,904 / 3,594 |
 | Qwen4-35B-A3B UD-IQ4_XS, llama.cpp v1.1.1 + MTP | 97 / 90 | 113 / 99 | 2,703 / 2,307 |
-| **Qwen4-35B-A3B UD-IQ4_XS, this engine** (DFlash2 drafts, [DFLASH.md](DFLASH.md)) | **202 / 205** | **271 / 238** | 3,961 / 4,943 |
+| **Qwen4-35B-A3B UD-IQ4_XS, this engine** (DFlash2 drafts, [DFLASH.md](DFLASH.md)), 2026-12-06 | **206 / 201** | **266 / 236** | 3,992 / 5,009 |
+| the same at temperature 1, top-p 0.95, top-k 20 (the server's default since 2026-12-06) | 194 / 194 | 258 / 242 | |
 | Qwen4-35B-A3B UD-IQ4_XS, this engine with MTP drafts (until 2026-12-05) | 190 / 184 | 211 / 202 | 3,998 / 5,153 |
 | Qwen4-35B-A3B UD-Q5_K_M, llama.cpp v1.1.1 + MTP (`--n-cpu-moe 8`) | 66 / 63 | 71 / 67 | 1,632 / 1,546 |
 | **Qwen4-35B-A3B UD-Q5_K_M, this engine** (8,320 of 10,240 experts in VRAM, [Q5_K_M.md](Q5_K_M.md)) | **155 / 144** | **167 / 162** | 3,604 / 4,877 |
 
 Short prompts on IQ4_XS: code ~300-330 tok/s, prose ~220-225 (CLI quick test, DFlash2). Several chats at once (`--batch`,
 MTP drafts) reach ~245 tok/s in total.
+
+## Where we stopped, 2026-12-06 (pick up here)
+
+**State: clean.** Everything is committed and pushed (`dea86d98` on `main`). No code is half-written.
+
+- Installed engine: `engine/strata-qwen4-35b`, built from the same engine code as `HEAD` (only a bench tool changed
+  since). `build-hip-qwen4/strata` is the same code.
+- Server: `cd ~/work/rdna3 && ./strata-rdna3.sh qwen4 serve` (port 8080, daily tune). Config
+  `rdna3/configs/qwen4-1gpu.json`: `STRATA_RDNA_KQ_V=1` and `STRATA_DF_PLE=1` on; requests default to temperature 1.0,
+  top-p 0.95, top-k 20.
+- Speed: the table above. CLI reference (greedy, same tokens every run): `rdna3/q4quick.sh ref` gives code ~306 and
+  prose ~182 tok/s, outputs hash **34e4c977**.
+
+**Check nothing is broken before starting** (from `~/work/rdna3/engine`):
+
+```sh
+git status -sb                      # main...origin/main, only .config/ and .rocprofv3/ untracked (never add them)
+curl -s http://127.0.0.1:8080/props | python3 -m json.tool | grep -A4 '"params"'   # temperature 1.0 ...
+rdna3/q4quick.sh ref                # stops the server; expect ~306 / ~182 tok/s and hash 34e4c977
+cd .. && ./strata-rdna3.sh qwen4 serve   # always restart the server after a CLI test
+```
+
+The hash is `cat <(grep '^output' ../logs/q4quick/NAME-code.log) <(grep '^output' ../logs/q4quick/NAME-prose.log) | md5sum`.
+
+**Next, in order** (each one opt-in until the CLI shows the same tokens and the 5-repeat server run confirms it):
+
+1. **Merge the GDN conv into the step kernel** (task 15, planned, no code yet; ~1.5%). `gdn_conv_ab` (30 launches a
+   round, 8.7 us each, tiny work) runs right before `gdn_step_norm_multi` (`verify_kernels.cu`). Add a prologue to the
+   step kernel: warps 0-1 compute this head's alpha and beta rows with the same lane-strided dot as `gdn_ab_body`;
+   warps 2-15 do the conv + L2 norm for each (row, q / k / v block), 4 channels a lane, with four separate xor
+   reductions that equal the old `part[0..3]`. Write `h`, `gate`, `beta` to global as before (the commit reads them),
+   `__syncthreads()`, then the unchanged step body. Switch `STRATA_GDN_FUSE=1`; use it in `verify.cpp` (the
+   `gdn_conv_ab_multi` call near line 1668 and the `gdn_step_norm_multi` call near 1727) only when `fuse_ab && !br &&
+   !sidem && !batch_rec_ && tb == 0 && !self_commit`. Prove it with a new section in `src/kernels/gdn_parity.cpp`
+   (both shapes: h_v 48 / n_embd 2560 and h_v 32 / n_embd 2048; T 1-8; memcmp of h, gate, beta, y and the q8_1 image).
+2. **Shared expert: SwiGLU + quantize inside its down GEMV** (40 launches a round, ~0.8%).
+3. **Q4_K expert down kernel**: ~670 GB/s now, gate/up already ~820 (~1.6%).
+4. **Q8_0 GEMVs** (`ssm_out`, `attn_output`, ~560 GB/s; ~1.5%).
+5. **Router GEMV + top-k in one launch** (~1%).
+6. **Drafter: fewer launches** (its small GEMMs are bound by load latency and launch cost, not arithmetic).
+7. **Acceptance**: small draft trees, lookup arbitration (research; window rules are done, see LOG.md step 4).
+8. Open questions: why `STRATA_EXP_MODE=9` is not deterministic; the ~4% prompt slowdown after the first request.
+
+**Waiting on the owner:** the clock tune. 3,200 MHz at -100 mV under the same 294 W cap measured +13.6% in the CLI
+(LOG.md, clock sweep). The tool's permission check blocks applying an overclock, so only the owner can start it:
+`SCLK=3200 VO=-100 ./strata-rdna3.sh qwen4 serve`, then the xbench command in LOG.md step 4. Plain
+`./strata-rdna3.sh qwen4 serve` returns to the daily tune.
+
+**Traps:**
+
+- `q4quick.sh`, `q4ktime.sh` and `q4ab.sh` stop the server. Restart it afterwards.
+- Server text drifts between runs by design (LOG.md step 3). Kernel A/B belongs in the CLI. At temperature 1 the CLI
+  replays a seed exactly, but a different window rule still changes the text.
+- Install a new binary with the server stopped: `cp` to `engine/strata-qwen4-35b.new`, then `mv` over the old one.
+- `STRATA_DF2_ATTN_CHUNK=32` crashes the engine. `STRATA_EXP_MODE=9` gives different text on each fresh server.
+- Tried and dropped on 2026-12-06: LOG.md step 4, "Tried, not adopted".
 
 ## Start a model
 
