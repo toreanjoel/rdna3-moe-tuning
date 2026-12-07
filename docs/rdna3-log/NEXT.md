@@ -56,9 +56,12 @@ keep a waiting kernel's blocks from taking room before the kernel it waits for h
 
 **The owner's perf tune crashed the machine once** (3,200 MHz / -100 mV / 294 W; "data fabric sync flood", the card
 dropped off PCIe). Before that it measured +7-19% in the server. Numbers in LOG.md step 5.
-**The launcher's milder `perf` mode held on 2026-12-07** (3,000 MHz / -50 mV / 294 W): +9.1% server decode over five
-interleaved pairs, 40 of 40 cells faster, no GPU errors in about 40 minutes of benchmark load (LOG.md, "the perf GPU
-tune at 3,000 MHz"). The daily tune stays the default. A longer soak test is still open.
+**The launcher's milder `perf` mode also crashed, on 2026-12-07** (3,000 MHz / -50 mV / 294 W). It measured +9.1%
+server decode over five interleaved pairs with no errors in about 40 minutes of benchmark load, then dropped the card
+off PCIe after 51 minutes of the owner's own use (`SMU: No response`, `device lost from bus!`). After the restart the
+driver stayed hung (`MES ring buffer is full`) until a full power-off. Do not use 3,000 MHz as a daily setting. If
+the clocks are tried again: a lower step (2,500-2,700 MHz), and a soak of hours, not minutes, before any number is
+quoted.
 
 **Where 500 tok/s stands:** the best case (CLI, code, greedy) is 327. A round is ~13.5 ms; the graph's per-node cost
 (~3 us x ~560 nodes) is about 1.7 ms of it and the chain was the one idea that attacked it directly. What is left

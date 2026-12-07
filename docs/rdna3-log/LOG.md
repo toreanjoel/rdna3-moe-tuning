@@ -742,3 +742,17 @@ default; `perf` is the owner's choice.
 - The launcher notes coil whine at this clock. The CLI was not measured at this tune.
 
 Logs: `~/work/rdna3/bench/step6/` (`perf.out`, `precord.out`, `prec-*.log`).
+
+## Qwen4: the perf tune at 3,000 MHz crashed the card, 2026-12-07 evening
+
+The 3,000 MHz perf tune is **not stable**. Do not use it as a daily setting.
+
+- 17:28: the owner switched to `perf` (3,000 / 1,400 MHz, -50 mV, 294 W) from a terminal.
+- 18:19, 51 minutes later: `amdgpu 0000:03:00.0: SMU: No response`, then `device lost from bus!`. The card dropped
+  off PCIe and the machine had to be restarted. This is the same failure as the 3,200 MHz / -100 mV tune.
+- After the restart the driver's scheduler did not recover (`MES failed to respond to msg=MISC (WAIT_REG_MEM)` from
+  18:31, then `MES ring buffer is full`); the engine hung while starting, with the daily tune applied. A full
+  power-off was needed.
+
+The +9.1% of the section above is a real measurement, but its five 8-minute runs were too short to show this. The
+daily tune (2,300 MHz) stays the only setting to rely on.

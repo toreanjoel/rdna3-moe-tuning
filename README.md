@@ -9,7 +9,7 @@ come from system RAM.
 |---|---|---|---|---|
 | **Qwen4-35B-A3B UD-IQ4_XS**, this engine | 20.5 GB, fits | **224 / 224** | **292 / 264** | **3,959 / 5,036** |
 | the same at temperature 1 (top-p 0.95, top-k 20) | | 213 / 217 | 278 / 264 | |
-| the same with the `perf` GPU tune (3,000 MHz, same 294 W cap), greedy | | 249 / 245 | 323 / 294 | 4,147 / 5,258 |
+| the same with the `perf` GPU tune (3,000 MHz, same 294 W cap), greedy; **not stable, see below** | | 249 / 245 | 323 / 294 | 4,147 / 5,258 |
 | **Qwen4-35B-A3B UD-Q5_K_M**, this engine | 27 GB, 81% of experts in VRAM | **155 / 144** | **167 / 162** | **3,604 / 4,877** |
 | **Qwen3.8-Flash-Next IQ3_S** (125B), this engine | 82 GB, 3-4x the VRAM | **138 / 124** | **158 / 152** | 1,904 / 3,594 |
 | *For comparison, llama.cpp v1.1.1 + MTP (same files, same card):* | | | | |
@@ -25,8 +25,9 @@ exact when sampling: a draft is kept only when the model's own sampled token at 
 +3-5% over the MTP head, with prompts ~4% slower. Since 2026-12-06 the MTP head drafts the first token of a window
 whenever DFlash2 is unsure of it (+2.5% decode, [LOG.md step 6](docs/rdna3-log/LOG.md)). Short prompts: code ~300-330 tok/s, prose ~220-225.
 
-The `perf` GPU tune (`./strata-rdna3.sh qwen4 perf`: 3,000 MHz at the same 294 W cap) adds about 9% on top, in every
-cell of five interleaved pairs ([LOG.md](docs/rdna3-log/LOG.md), 2026-12-07). The daily tune stays the default.
+The `perf` GPU tune (`./strata-rdna3.sh qwen4 perf`: 3,000 MHz at the same 294 W cap) measured about 9% faster in
+every cell of five interleaved pairs, **but it is not stable**: the card dropped off the bus after 51 minutes of use
+on 2026-12-07 ([LOG.md](docs/rdna3-log/LOG.md)). Use the daily tune.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/rdna3-log/img/perf-pairs-dark.png">
