@@ -33,16 +33,19 @@ static int compare(int n_expert, int topk, int rows, unsigned seed) {
         if (r % 3 == 2) x = std::round(x * 64.0f) / 64.0f;
         if (r % 1000 == 999 && (i % n_expert) == 77) x = NAN;
         if (r % 1000 == 998) x = 1.0f;
+        if (r % 1000 == 996 && (i % n_expert) % 23 != 0) x = -INFINITY;   // 12+ real, the rest p = 0 (ties at zero)
+        if (r % 1000 == 995 && (i % n_expert) % 97 != 0) x = -INFINITY;   // fewer real than k: zeros fill the picks
+        if (r % 1000 == 994) x = (float) ((i % n_expert) % 5);           // five values, 50+ ties each
         lg[i] = x;
     }
     const size_t out = (size_t) rows * topk;
-    float *d_l = nullptr, *d_w[3] = {};
-    int* d_i[3] = {};
+    float *d_l = nullptr, *d_w[5] = {};
+    int* d_i[5] = {};
     CHECK(hipMalloc(&d_l, lg.size() * 4));
     CHECK(hipMemcpy(d_l, lg.data(), lg.size() * 4, hipMemcpyHostToDevice));
-    std::vector<int> ids[3];
-    std::vector<float> w[3];
-    for (int v = 0; v < 3; ++v) {
+    std::vector<int> ids[5];
+    std::vector<float> w[5];
+    for (int v = 0; v < 5; ++v) {
         CHECK(hipMalloc(&d_w[v], out * 4));
         CHECK(hipMalloc(&d_i[v], out * 4));
         CHECK(hipMemset(d_w[v], 0x3c, out * 4));   // what an unwritten rank keeps (NaN rows)
@@ -58,7 +61,7 @@ static int compare(int n_expert, int topk, int rows, unsigned seed) {
         CHECK(hipMemcpy(w[v].data(), d_w[v], out * 4, hipMemcpyDeviceToHost));
     }
     int fails = 0;
-    for (int v = 1; v < 3; ++v) {
+    for (int v = 1; v < 5; ++v) {
         int bad = 0;
         for (int r = 0; r < rows; ++r)
             if (std::memcmp(&ids[0][(size_t) r * topk], &ids[v][(size_t) r * topk], topk * 4) ||
@@ -69,14 +72,14 @@ static int compare(int n_expert, int topk, int rows, unsigned seed) {
                 ++bad;
             }
         std::printf("%s %d experts, k %d, %d rows: %s vs the portable kernel: %d rows differ\n", bad ? "FAIL" : "PASS",
-                    n_expert, topk, rows, v == 1 ? "fast kernel" : "fast kernel, serial path", bad);
+                    n_expert, topk, rows, v == 1 ? "fast kernel" : v == 2 ? "fast kernel, serial path" : v == 3 ? "bounded selection (STRATA_ROUTER_THRESH)" : "bounded selection, serial path", bad);
         fails += bad != 0;
     }
     // time: single-token calls back to back
     hipEvent_t e0, e1;
     CHECK(hipEventCreate(&e0));
     CHECK(hipEventCreate(&e1));
-    for (int v = 0; v < 2; ++v) {
+    for (int v : {0, 1, 3}) {
         const int reps = 2000;
         CHECK(hipEventRecord(e0));
         for (int i = 0; i < reps; ++i)
@@ -85,9 +88,9 @@ static int compare(int n_expert, int topk, int rows, unsigned seed) {
         CHECK(hipEventSynchronize(e1));
         float ms = 0;
         CHECK(hipEventElapsedTime(&ms, e0, e1));
-        std::printf("  %s: %.2f us per single-token call\n", v ? "fast" : "portable", 1000.0f * ms / reps);
+        std::printf("  %s: %.2f us per single-token call\n", v == 3 ? "bounded" : v ? "fast" : "portable", 1000.0f * ms / reps);
     }
-    for (int v = 0; v < 3; ++v) { (void) hipFree(d_w[v]); (void) hipFree(d_i[v]); }
+    for (int v = 0; v < 5; ++v) { (void) hipFree(d_w[v]); (void) hipFree(d_i[v]); }
     (void) hipFree(d_l);
     return fails;
 }
@@ -96,6 +99,8 @@ int main() {
     int fails = 0;
     fails += compare(512, 10, 65536, 17);
     fails += compare(256, 8, 8192, 5);
+    fails += compare(256, 10, 65536, 11);   // Qwen4's geometry (the 8-slot lanes)
+    fails += compare(384, 10, 16384, 13);
     std::printf("FAILURES: %d\n", fails);
     return fails ? 1 : 0;
 }

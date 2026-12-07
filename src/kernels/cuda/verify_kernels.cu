@@ -35,6 +35,13 @@ void check(const char* what) {
     if (e != cudaSuccess) { std::fprintf(stderr, "%s: %s\n", what, cudaGetErrorString(e)); std::exit(1); }
 }
 
+// the conv of one channel at one token and its SiLU: shared by gdn_conv_l2_body and the fused step prologue (STRATA_GDN_FUSE)
+// so both compile the same expression
+__device__ __forceinline__ float gdn_conv_act(float v0, float v1, float v2, float x, const float* __restrict__ w, int c) {
+    float sum = v0 * w[c * 4] + v1 * w[c * 4 + 1] + v2 * w[c * 4 + 2] + x * w[c * 4 + 3];
+    return sum / (1.0f + __expf(-sum));
+}
+
 // `commit` (one token): the history then keeps it - [hist1, hist2, x_0], each thread its channel's, after reading them
 __device__ __forceinline__ void gdn_conv_l2_body(const int bx, const int by, float* hist, const float* __restrict__ qkv,
                                                               const float* __restrict__ w, float* __restrict__ h,
@@ -55,8 +62,7 @@ __device__ __forceinline__ void gdn_conv_l2_body(const int bx, const int by, flo
         hist[c * 3 + 1] = v2;
         hist[c * 3 + 2] = x;
     }
-    float sum = v0 * w[c * 4] + v1 * w[c * 4 + 1] + v2 * w[c * 4 + 2] + x * w[c * 4 + 3];
-    float y = sum / (1.0f + __expf(-sum));
+    float y = gdn_conv_act(v0, v1, v2, x, w, c);
     if ((int) bx < qk_heads) {
         float sq = y * y;
         for (int o = 16; o > 0; o >>= 1) sq += __shfl_xor_sync(0xffffffffu, sq, o);
@@ -91,6 +97,14 @@ __global__ void gdn_conv_commit_kernel(float* __restrict__ hist, const float* __
     hist[c * 3 + 2] = seq[2];
 }
 
+// one a/b row (row < h_v: alpha row `row`, else beta row `row - h_v`) by one warp: gdn_ab_body's lanes, shared with the
+// fused step prologue (STRATA_GDN_FUSE)
+template <int MAX_T, bool EXACT_T>
+__device__ __forceinline__ void gdn_ab_row(const int row, const int lane, const float* __restrict__ x, const uint16_t* __restrict__ wa,
+                                           const uint16_t* __restrict__ wb, const float* __restrict__ dt,
+                                           const float* __restrict__ ssm_a, float* __restrict__ gate,
+                                           float* __restrict__ beta, int n, int h_v, int T);
+
 template <int MAX_T = kVerifyMaxT, bool EXACT_T = false>
 __device__ __forceinline__ void gdn_ab_body(const int bx, const float* __restrict__ x, const uint16_t* __restrict__ wa,
                                                           const uint16_t* __restrict__ wb,
@@ -99,6 +113,14 @@ __device__ __forceinline__ void gdn_ab_body(const int bx, const float* __restric
                                                           float* __restrict__ beta, int n, int h_v, int T) {
     const int row = bx * 2 + (threadIdx.x >> 5), lane = threadIdx.x & 31;
     if (row >= 2 * h_v) return;
+    gdn_ab_row<MAX_T, EXACT_T>(row, lane, x, wa, wb, dt, ssm_a, gate, beta, n, h_v, T);
+}
+
+template <int MAX_T, bool EXACT_T>
+__device__ __forceinline__ void gdn_ab_row(const int row, const int lane, const float* __restrict__ x, const uint16_t* __restrict__ wa,
+                                           const uint16_t* __restrict__ wb, const float* __restrict__ dt,
+                                           const float* __restrict__ ssm_a, float* __restrict__ gate,
+                                           float* __restrict__ beta, int n, int h_v, int T) {
     const bool is_beta = row >= h_v;
     const int r = is_beta ? row - h_v : row;
     const uint4* w4 = reinterpret_cast<const uint4*>((is_beta ? wb : wa) + (size_t) r * n);
@@ -379,6 +401,174 @@ __global__ void __launch_bounds__(S * RG) gdn_step_norm_multi_kernel(float* __re
     if (!ALL_OUT && n_keep != nullptr && n > 0) {
 #pragma unroll
         for (int r = 0; r < RPG; ++r) base[r * row_stride] = s[r];
+    }
+}
+
+// one token of one a/b row by one warp: gdn_ab_row's chain for token t alone (every token's sum is its own fma chain over
+// the same j order, so splitting the tokens over warps keeps each bit); the loads of 8 steps issued together
+__device__ __forceinline__ void gdn_ab_one(const int row, const int t, const int lane, const float* __restrict__ x,
+                                           const uint16_t* __restrict__ wa, const uint16_t* __restrict__ wb,
+                                           const float* __restrict__ dt, const float* __restrict__ ssm_a,
+                                           float* gate, float* beta, int n, int h_v, float* sh) {
+    const bool is_beta = row >= h_v;
+    const int r = is_beta ? row - h_v : row;
+    const uint4* w4 = reinterpret_cast<const uint4*>((is_beta ? wb : wa) + (size_t) r * n);
+    const float* xt = x + (size_t) t * n;
+    float a = 0.0f;
+#pragma unroll 8
+    for (int j = lane; j < n / 8; j += 32) {
+        const uint4 wv = __ldg(w4 + j);
+        const float w0 = __uint_as_float(wv.x << 16), w1 = __uint_as_float(wv.x & 0xffff0000u);
+        const float w2 = __uint_as_float(wv.y << 16), w3 = __uint_as_float(wv.y & 0xffff0000u);
+        const float w4f = __uint_as_float(wv.z << 16), w5 = __uint_as_float(wv.z & 0xffff0000u);
+        const float w6 = __uint_as_float(wv.w << 16), w7 = __uint_as_float(wv.w & 0xffff0000u);
+        const float4 xa = __ldg(reinterpret_cast<const float4*>(xt + j * 8));
+        const float4 xb = __ldg(reinterpret_cast<const float4*>(xt + j * 8 + 4));
+        a = fmaf(w0, xa.x, a); a = fmaf(w1, xa.y, a);
+        a = fmaf(w2, xa.z, a); a = fmaf(w3, xa.w, a);
+        a = fmaf(w4f, xb.x, a); a = fmaf(w5, xb.y, a);
+        a = fmaf(w6, xb.z, a); a = fmaf(w7, xb.w, a);
+    }
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) a += __shfl_xor_sync(0xffffffffu, a, o);
+    if (lane != 0) return;
+    if (is_beta) {
+        const float bv = 1.0f / (1.0f + __expf(-a));
+        beta[(size_t) t * h_v + r] = bv;
+        sh[t] = bv;
+    } else {
+        const float v = a + dt[r];
+        const float sp = v > 20.0f ? v : log1pf(__expf(v));
+        const float gv = sp * ssm_a[r];
+        gate[(size_t) t * h_v + r] = gv;
+        sh[t] = gv;
+    }
+}
+
+// STRATA_GDN_FUSE: gdn_conv_ab (this head's q / k / v conv rows and its alpha / beta rows) as the prologue of the verify
+// recurrence (gdn_step_norm_multi_kernel<true, Q>): one launch a GDN layer instead of two.  Each block computes the conv
+// rows its own recurrence reads (the q and k rows of head `head % h_k` are computed by every block sharing them: the same
+// values, written to the same words) and keeps them, and the gates, in shared memory, so it never reads back what it
+// wrote.  h, gate and beta still go to global memory for the commit.  Bitwise both kernels: the conv / gate arithmetic
+// is the shared helpers' (gdn_conv_act, gdn_ab_row), the L2 norm's four per-warp sums are the same lanes' butterflies
+// added in the same order, and the recurrence is the ALL_OUT loop of gdn_step_norm_multi_kernel (gdn_parity section 6).
+struct GdnFuseArgs {
+    const float* hist;       // the conv history (3 rows a channel)
+    const float* qkv;        // the q/k/v projection, T rows of C
+    const float* conv_w;     // the conv weights, 4 a channel
+    const float* x;          // the layer input, T rows of n_embd (the gates' input)
+    const uint16_t* wa;
+    const uint16_t* wb;
+    const float* dt;
+    const float* ssm_a;
+    int n_embd;
+    float conv_eps;
+};
+
+template <bool Q, int MAX_T, bool EXACT_T>
+__global__ void __launch_bounds__(S * RG) gdn_conv_step_kernel(float* __restrict__ state, float* h, int C, float* gate,
+                                                               float* beta, const float* __restrict__ z,
+                                                               const float* __restrict__ gamma, float eps,
+                                                               float* __restrict__ y, int h_k, int h_v, int T,
+                                                               GdnQ81* __restrict__ xq, GdnFuseArgs fa) {
+    __shared__ float hq[MAX_T][S], hk[MAX_T][S], hv[MAX_T][S];
+    __shared__ float sg[MAX_T], sb[MAX_T];
+    __shared__ float red_kv[RG][S];
+    __shared__ float red_o[RG][S];
+    __shared__ float wsum[S / 32];
+    const int head = blockIdx.x;
+    const int col = threadIdx.x;
+    const int rg = threadIdx.y;
+    const int qh = head % h_k;
+    const int value_dim = S * h_v;
+    const int warp = (rg * S + col) >> 5, lane = col & 31;
+    // the state first: its loads are in flight during the prologue
+    float s[RPG];
+    float* base = state + ((size_t) (rg * RPG) * h_v + head) * S + col;
+    const size_t row_stride = (size_t) h_v * S;
+#pragma unroll
+    for (int r = 0; r < RPG; ++r) s[r] = __ldg(&base[r * row_stride]);
+    const float gam = (rg == 0) ? gamma[col] : 0.0f;
+    // the work items, one a warp: the 2T gate items (alpha / beta row `head`, token t) first - their dot is the longer -
+    // then the 3T conv rows (token, q / k / v), 4 channels a lane (lane + 32 u = gdn_conv_l2_body's warp u)
+    constexpr int kWarps = S * RG / 32;
+    for (int i = warp; i < 5 * T; i += kWarps) {
+        if (i < 2 * T) {
+            const int which = i / T, t = i - which * T;
+            gdn_ab_one(which ? h_v + head : head, t, lane, fa.x, fa.wa, fa.wb, fa.dt, fa.ssm_a, gate, beta, fa.n_embd,
+                       h_v, which ? sb : sg);
+        } else {
+            const int ci = i - 2 * T, t = ci / 3, kind = ci - 3 * t;
+            const int blk = kind == 0 ? qh : kind == 1 ? h_k + qh : 2 * h_k + head;
+            float yv[4];
+#pragma unroll
+            for (int u = 0; u < 4; ++u) {
+                const int c = blk * S + u * 32 + lane;
+                float win[3];
+#pragma unroll
+                for (int j = 0; j < 3; ++j) {
+                    const int src = t + j;
+                    win[j] = src < 3 ? fa.hist[c * 3 + src] : fa.qkv[(size_t) (src - 3) * C + c];
+                }
+                yv[u] = gdn_conv_act(win[0], win[1], win[2], fa.qkv[(size_t) t * C + c], fa.conv_w, c);
+            }
+            if (kind < 2) {
+                float part[4];
+#pragma unroll
+                for (int u = 0; u < 4; ++u) {
+                    float sq = yv[u] * yv[u];
+#pragma unroll
+                    for (int o = 16; o > 0; o >>= 1) sq += __shfl_xor_sync(0xffffffffu, sq, o);
+                    // lane 0's sum, as gdn_conv_l2_body's part[] holds: the butterfly's first step is an fma on gfx11
+                    // (fma(y, y, partner's y*y)), so the lanes' sums can differ in the last bit
+                    part[u] = __shfl_sync(0xffffffffu, sq, 0);
+                }
+                const float ss = part[0] + part[1] + part[2] + part[3];
+#pragma unroll
+                for (int u = 0; u < 4; ++u) yv[u] *= rsqrtf(ss + fa.conv_eps);
+            }
+            float* dst = kind == 0 ? hq[t] : kind == 1 ? hk[t] : hv[t];
+#pragma unroll
+            for (int u = 0; u < 4; ++u) {
+                h[(size_t) t * C + blk * S + u * 32 + lane] = yv[u];
+                dst[u * 32 + lane] = yv[u];
+            }
+        }
+    }
+    for (int t = 0; t < T; ++t) {
+        __syncthreads();
+        const float g = __expf(sg[t]);
+        float kv = 0.0f;
+#pragma unroll
+        for (int r = 0; r < RPG; ++r) kv = fmaf(s[r], hk[t][rg * RPG + r], kv);
+        red_kv[rg][col] = kv;
+        __syncthreads();
+        const float kv_col = red_kv[0][col] + red_kv[1][col] + red_kv[2][col] + red_kv[3][col];
+        const float delta = (hv[t][col] - g * kv_col) * sb[t];
+        float o = 0.0f;
+#pragma unroll
+        for (int r = 0; r < RPG; ++r) {
+            s[r] = fmaf(g, s[r], hk[t][rg * RPG + r] * delta);
+            o = fmaf(s[r], hq[t][rg * RPG + r], o);
+        }
+        red_o[rg][col] = o;
+        __syncthreads();
+        float oc = 0.0f, sq_part = 0.0f;
+        if (rg == 0) {
+            oc = (red_o[0][col] + red_o[1][col] + red_o[2][col] + red_o[3][col]) * rsqrtf((float) S);
+            sq_part = oc * oc;
+        }
+        for (int o2 = 16; o2 > 0; o2 >>= 1) sq_part += __shfl_xor_sync(0xffffffffu, sq_part, o2);
+        if (rg == 0 && (col & 31) == 0) wsum[col >> 5] = sq_part;
+        __syncthreads();
+        if (rg == 0) {
+            const float ss = wsum[0] + wsum[1] + wsum[2] + wsum[3];
+            const float scale = rsqrtf(ss / (float) S + eps);
+            const float zz = z[(size_t) t * value_dim + head * S + col];
+            const float yv = oc * scale * gam * (1.0f / (1.0f + __expf(-zz)));
+            y[(size_t) t * value_dim + head * S + col] = yv;
+            if constexpr (Q) gdn_q8_1_store(xq, (size_t) t * value_dim + head * S + col, yv);
+        }
     }
 }
 
@@ -1281,6 +1471,39 @@ void gdn_step_norm_multi(float* state, const float* h, int conv_channels, const 
             state, h, conv_channels, gate, beta, z, gamma, eps, y, h_k, h_v, n_tok, n_keep, t_out_begin, nullptr);
     }
     check("gdn_step_norm_multi");
+}
+
+void gdn_conv_step_fused(float* state, const float* history, const float* qkv, const float* conv_w, float* h,
+                         int conv_channels, float conv_eps, const float* x, const uint16_t* w_alpha,
+                         const uint16_t* w_beta, const float* dt, const float* ssm_a, float* gate, float* beta,
+                         int n_embd, const float* z, const float* gamma, float eps, float* y, int h_k, int h_v,
+                         int n_tok, void* stream, void* xq_out) {
+    if (!state || !history || !qkv || !conv_w || !h || !x || !w_alpha || !w_beta || !dt || !ssm_a || !gate || !beta ||
+        !z || !gamma || !y || h_k <= 0 || h_v % h_k || n_tok < 1 || n_tok > kVerifyMaxT || n_embd % 8 ||
+        conv_channels != S * (2 * h_k + h_v)) {
+        std::fprintf(stderr, "gdn_conv_step_fused: invalid arguments\n");
+        std::exit(1);
+    }
+    GdnQ81* const xq = static_cast<GdnQ81*>(xq_out);
+    const GdnFuseArgs fa{history, qkv, conv_w, x, w_alpha, w_beta, dt, ssm_a, n_embd, conv_eps};
+    const dim3 g1((unsigned) h_v), b1(S, RG);
+    cudaStream_t st = (cudaStream_t) stream;
+#define STRATA_GDN_FUSED(QQ, MT, EX) \
+    gdn_conv_step_kernel<QQ, MT, EX><<<g1, b1, 0, st>>>(state, h, conv_channels, gate, beta, z, gamma, eps, y, h_k, h_v, n_tok, xq, fa)
+#define STRATA_GDN_FUSED_T(QQ)                                   \
+    switch (n_tok) {                                             \
+        case 1: STRATA_GDN_FUSED(QQ, 1, true); break;            \
+        case 2: STRATA_GDN_FUSED(QQ, 2, true); break;            \
+        case 3: STRATA_GDN_FUSED(QQ, 3, true); break;            \
+        case 4: STRATA_GDN_FUSED(QQ, 4, true); break;            \
+        case 5: STRATA_GDN_FUSED(QQ, 5, true); break;            \
+        case 6: STRATA_GDN_FUSED(QQ, 6, true); break;            \
+        default: STRATA_GDN_FUSED(QQ, kVerifyMaxT, false); break; \
+    }
+    if (xq) { STRATA_GDN_FUSED_T(true) } else { STRATA_GDN_FUSED_T(false) }
+#undef STRATA_GDN_FUSED_T
+#undef STRATA_GDN_FUSED
+    check("gdn_conv_step_fused");
 }
 
 namespace {

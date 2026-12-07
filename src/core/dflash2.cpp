@@ -575,6 +575,31 @@ bool Dflash2Drafter::draft(const float* taps, int n_new, int64_t pos0, int32_t a
     return true;
 }
 
+bool Dflash2Drafter::reselect(int32_t first, int32_t* drafts, float* probs, std::string& err) {
+    if (!bound_ || rounds == 0) { err = "dflash2: reselect before a draft"; return false; }
+    const OnDevice on_device(device_);
+    const Clock::time_point t0 = Clock::now();
+    h_meta_[20] = first;   // a free staging slot; the kernel reads the mapped alias directly
+    for (int i = 1; i < kDrafts; ++i) { ((volatile int32_t*) h_out_)[i] = -1; }
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    try {
+        kernels::df2_select(hsel_, topval_, toptok_, reinterpret_cast<const uint16_t*>(blob_ + find("candidate_selector.predecessor_codebook").off),
+                            reinterpret_cast<const uint16_t*>(blob_ + find("candidate_selector.successor_codebook").off), rank_, kDrafts, m_meta_ + 20, out_tok_,
+                            out_prob_, cs_, 1);
+    } catch (const std::exception& e) {
+        err = e.what();
+        return false;
+    }
+    if (cudaStreamSynchronize(cs_) != cudaSuccess) { err = std::string("dflash2 reselect: ") + cudaGetErrorString(cudaGetLastError()); return false; }
+    drafts[0] = first;
+    for (int i = 1; i < kDrafts; ++i) {
+        drafts[i] = ((volatile int32_t*) h_out_)[i];
+        if (probs) probs[i] = ((volatile float*) h_out_)[16 + i];
+    }
+    ms_draft += ms_since(t0);
+    return true;
+}
+
 bool Dflash2Drafter::debug_rows(std::vector<float>& rows, std::string& err) {
     rows.resize((size_t) kRows * (size_t) N_);
     if (cudaMemcpy(rows.data(), fn_, rows.size() * 4, cudaMemcpyDeviceToHost) != cudaSuccess) { err = "dflash2: debug copy"; return false; }

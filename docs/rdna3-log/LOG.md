@@ -427,3 +427,270 @@ Two things measured on the way:
 - The card does slow down after idle gaps, but only a little: a 22 MB read takes 37 us back to back, 41-43 us after
   a 30-300 us gap and 48 us after 1-3 ms (`DS_UCLK`, `GFXOFF` on; memory clock 96 MHz at idle). Not the cause of
   the slow first drafter kernels in the per-kernel trace, which comes from timing one kernel at a time.
+
+## Qwen4: toward 500 tok/s, step 5: the owner's perf tune, fewer launches, 2026-12-06
+
+Not committed (the owner asked for no commits in this session). The six switches below are on in
+`rdna3/configs/qwen4-1gpu.json` and in the installed binary; all of them give the same tokens as before (hash
+`34e4c977` on both `q4quick` prompts every run). The Flash-Next identity check (`tools/quant_quality.py run --config
+../bench/fn-identity/fn.json`, 5 x 999 positions) is byte-identical to `lut.tsv`.
+
+### The owner's perf tune on the server: +7-19%, and one crash
+
+The owner started the server at 3,200 MHz, -100 mV, the same 294 W cap. Two paired 5-repeat runs each way (xbench,
+256 tokens), against the daily-tune runs of step 4:
+
+| tok/s | English 4K / 32K | code 4K / 32K | prompt 4K / 32K |
+|---|---|---|---|
+| greedy, daily tune | 206 / 201 | 266 / 236 | 3,992 / 5,009 |
+| greedy, perf tune | 234 / 239 | 300 / 273 | 4,650 / 5,560 |
+| temperature 1, daily tune | 194 / 194 | 258 / 242 | |
+| temperature 1, perf tune | 218 / 228 | 285 / 259 | |
+
+Board power (`power1_average`, 0.5 s samples, 728 of them): median 293 W while busy, 1% of samples above 320 W, 2
+above 350 W (363 W the highest); hotspot 84 C.
+
+About 15 minutes later, during a CLI run at the same tune (the baseline arm of an A/B, no new code switched on), the
+machine reset: the kernel log has the card's audio function "Unable to change power state from D3hot to D0, device
+inaccessible" at 02:42:39, and the next boot "Previous system reset reason [0x08000800]: an uncorrected error caused a
+data fabric sync flood event" - the card dropped off the PCIe bus. The tune did not survive the reset; the daily tune
+(2,300 / 1,400 MHz, -50 mV, 294 W) was applied again and everything below is at it.
+
+### The GDN layer's conv + gate/beta + step in one launch (`STRATA_GDN_FUSE=1`)
+
+`gdn_conv_step_fused` does what `gdn_conv_ab_multi` and `gdn_step_norm_multi` did, with the conv outputs and the
+gate/beta values kept in shared memory: 17.2 us against 21.9 us for the two kernels, one launch fewer in each of the
+30 GDN layers. `gdn_parity` section 5b compares it bitwise with the two-kernel path (2 shapes, 1-8 tokens, with and
+without the q8_1 output: 32 cases, 0 failures). One detail it needed: the q/k L2 norm's sum must be lane 0's
+butterfly result broadcast, not each lane's own (on gfx11 the first step compiles to an fma whose operands differ by
+lane, so lanes can disagree by 1 ulp). CLI, three alternating pairs: code 306.9 -> 311.6 tok/s, prose 182.5 -> 185.4,
+same tokens (34e4c977).
+
+### The router's top-k: 10.5 -> 7.1 us (`STRATA_ROUTER_THRESH=1`)
+
+A graph-timed bench of the top-k kernel alone (6 tokens, 256 experts, top 10; an empty kernel is 3.0 us a graph node
+here): max only 3.25 us, max + double exp + sum 4.77 us, the whole kernel 10.47 us. The selection - ten rounds of a
+wave-wide argmax - was 5.7 us: each round is about 150 instructions, nearly all one dependent chain through scalar
+mask registers. A dependent fp32 op costs 2.6 ns on this card, a dependent fp64 op 17.5 ns.
+
+The new selection gives the same picks without the rounds. The 10th largest of the 32 lanes' maxima is a lower
+bound for the 10th pick (ten real experts are at or above it). The experts at or above the bound - usually 10-20 -
+are packed and each one's place is counted against the others with one 64-bit key compare (probability bits, then
+the inverted index: larger key = earlier pick). More than 32 candidates (wide ties): the old loop. Lanes hold 8
+experts for 256 (16 before). `hip_router_fast` compares it bitwise with the portable kernel on 65,536 rows at 512,
+384 and 256 experts (k 10 and 8): normal rows, many exact ties, near-ties, a wide spread, NaN rows, all-equal rows,
+rows of five values, rows mostly -inf (zeros tie) - 0 rows differ, both sum paths. Tried first and dropped: every
+thread counting its own place among all 256 (6.2 us of compares: slower than the loop).
+
+CLI, three alternating pairs: code 311.8 -> 314.0 tok/s, prose 185.3 -> 186.9, same tokens.
+
+### The top-k in the shared expert's gate/up launch (`STRATA_ROUTE_SHPAIR=1`)
+
+On one GPU with every expert resident nothing reads the router's picks between the top-k and the shared expert, and
+the shared expert's gate/up GEMV does not need them. `q8_0_pair_route_kernel` runs the top-k + plan in its first
+blocks (one per token, 128 threads; the last one to finish builds the plan) and the gate/up rows in the rest: the
+top-k costs no launch of its own and runs beside the GEMV. Code 314.2 -> 320.1 tok/s (+1.9%), prose 187.0 -> 190.3
+(+1.7%), same tokens.
+
+### The shared expert's SwiGLU in that launch too (`STRATA_SH_SWQ=1`)
+
+The last of the 64 blocks of a 32-row group (its 32 gate rows and 32 up rows) quantizes that group, one wave per
+token, with `native_swiglu_quantize_q8_1_kernel`'s expressions and lanes. Code 319.9 -> 323.7 tok/s (+1.2%), prose
+190.6 -> 192.6 (+1.0%), same tokens.
+
+### The shared expert's down GEMV in the experts' SwiGLU launch (`STRATA_SH_DOWN_DEFER=1`)
+
+The shared expert's down GEMV (Q8_0, 512 -> 2,048, its output is only read by the combine) waits until the experts'
+SwiGLU launch and runs in its extra blocks: `swiglu_entries_wave_kernel` does the SwiGLU in its first blocks and the
+down rows in the rest (`native_mmvq_wave_exact`'s code, unchanged). The first version changed the text: on a
+1-token window the shared gate is applied to the down's output right after it, so the deferred down overwrote the
+scaled values. It now defers only when the gate is left to the combine. Code 323.7 -> 325.0 tok/s, prose 192.6 ->
+194.4, same tokens.
+
+### The router GEMV in that launch too (`STRATA_ROUTE_RR=1`)
+
+The router's logits (256 experts + the shared gate, bf16 rows) were their own launch before the top-k. Now the first
+257 blocks of `q8_0_pair_route_kernel` compute them, with the bf16 multi kernel's 256-thread arithmetic done by 128
+threads (two accumulators each, the same order, so the same bits), and the top-k blocks wait on a counter for all 257
+rows. The wait is safe in any block order: only the top-k blocks (one per token, 128 threads) ever spin, far too few
+to take the room the row blocks need. Three alternating pairs, all up: code 326.65 / 326.43 / 326.51 -> 327.41 /
+327.42 / 327.33 tok/s (+0.25%), prose 194.4 -> 194.6, same tokens. Small but consistent: kept.
+
+### Server, the six switches on (daily tune)
+
+`rdna3/xbench.py`, 5 repeats a cell, 256 tokens, four runs alternating greedy and temperature 1 on one server. Each
+number is the mean of the two runs' medians. "Before" is step 4's table: the same protocol and the same daily tune,
+the night before.
+
+| tok/s | English 4K | English 32K | code 4K | code 32K | draft acceptance English / code |
+|---|---|---|---|---|---|
+| greedy, before | 206.2 | 201.2 | 265.6 | 236.2 | 0.60 / 0.67 |
+| greedy, step 5 | 216.3 | 222.2 | 279.2 | 261.8 | 0.59 / 0.69 |
+| change | +5% | +10% | +5% | +11% | |
+| temperature 1, before | 194.1 | 194.0 | 257.7 | 241.7 | 0.55 / 0.68 |
+| temperature 1, step 5 | 211.4 | 207.1 | 283.5 | 246.3 | 0.57 / 0.66 |
+| change | +9% | +7% | +10% | +2% | |
+
+All 80 requests returned the three codes. Prompt speed is unchanged (4.0-4.2K tok/s at 4K, 5.1K at 32K). The CLI
+gained 7% on both prompts with the same tokens; the server's cells spread around that because each run writes
+different text (step 3 explains why).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/step5-switches-dark.png">
+  <img src="img/step5-switches-light.png" alt="Qwen4 IQ4_XS, CLI decode speed after each step-5 switch: code 306.9 to 327.4 tok/s, prose 182.5 to 194.6">
+</picture>
+
+### Barrier-free dependent launches ("chain"): does not work on this card
+
+The plan from step 5's notes: in the verify graph, drop the AQL barrier bit between dependent kernels and let each
+kernel wait for its predecessor with a flag in memory. With `DEBUG_HIP_FORCE_ASYNC_QUEUE=1
+DEBUG_HIP_FORCE_GRAPH_QUEUES=1`, ROCm dispatches a graph kernel node without the barrier when its single parent has
+several children, so after the capture each run of flag-aware kernels was re-hung from the first one's parent. A
+microbench of one-block kernels had gone from 8.9 to 6.7 us a kernel.
+
+It was built for the nine kernels of a GDN layer (373 of ~400 such nodes a window lost their barrier) and the engine
+hung: kernels waited for flags that never came. A 2 s timeout in the wait turned the hang into a report: the waiters
+were mostly the out-projection GEMV waiting on the conv kernel. A standalone test with the engine's own code found where it breaks:
+
+| chain of graph kernels (each waits for the one before) | result |
+|---|---|
+| 40 one-block kernels | fine, 7.65 -> 6.02 us a kernel |
+| 2,000 blocks of 512 threads + 48 KB LDS, then 8,000 blocks of 256 threads | hangs |
+| 4,000 blocks, then 4,000 blocks of the same kernel | hangs |
+| 40 kernels of 64 blocks, all the same | 113 waits time out |
+| 2,000 light blocks, then 8,000 heavy ones | fine |
+
+It fails as soon as the kernels have many blocks. The likely cause (not shown directly): without the barrier the
+card starts placing the next kernel's blocks while the previous kernel still has blocks waiting for room, so the
+waiting blocks hold the space their producer needs. That fits the one case that works, a light kernel followed by a
+heavy one. (A read of the hardware queue ID also showed a 12-kernel chain alternating between two hardware queues,
+pipes 1 and 3; longer chains stayed on one and failed all the same.) Whatever the cause, spin-waiting between kernels
+is not deadlock-free here, and the one-block microbench could not show it. The code was removed; the patch
+(`chain-attempt.diff`) and the test (`chain-microbench.hip`) are kept in `~/work/rdna3/bench/step6-chain/`.
+
+### Tried and dropped
+
+| change | CLI (code / prose tok/s) | result |
+|---|---|---|
+| shared expert SwiGLU in the down launch (`STRATA_SH_SWIGLU`) | -1.6% | dropped |
+| the PLE ready flag raised early (`STRATA_VERIFY_EARLY_PLE_FLAG=1`, again on the new path) | 326.4 / 194.5 -> 319.6 / 193.1 | stays off |
+| the verify combine in the experts' down launch (`STRATA_DOWN_COMBINE`, last block of each 32-row chunk combines it) | 327.2 / 194.5 -> 326.1 / 194.5 | removed: bitwise (135 M values compared, 0 differ) but the down kernel's tail got longer by what the combine saved |
+
+## Qwen4: this engine against upstream Strata 0.2.28 on the same card, 2026-12-06
+
+Question: is the newer upstream Strata faster here, and should this project move onto it? Measured: no, not for
+decode. Upstream is the base to pull single fixes from, not to rebase onto yet.
+
+Upstream `Niko1221/Strata` v0.2.28 (engine 0.1.75.0) was built from source for this card
+(`-DSTRATA_ENABLE_HIP=ON -DCMAKE_HIP_ARCHITECTURES=gfx1100 -DSTRATA_GEOMETRY=q4_lite`) in
+`~/work/rdna3/bench/upstream/`. It loads this project's pack and model files as they are. Its MTP files came from
+its own `terminal/tools/mtp_qwen4_rt.py`. Its own gfx11 defaults were on (23 + 11 switches), every expert resident.
+
+| CLI, 512 greedy tokens, single runs | code tok/s | prose tok/s |
+|---|---|---|
+| upstream 0.2.28, MTP drafts, window 3 (repeat: 144.5 / 125.1) | 144.6 | 124.8 |
+| upstream 0.2.28, MTP, window 4 / window 2 | 138.9 / 131.6 | 127.5 / 119.7 |
+| upstream 0.2.28, DFlash2 | does not start | does not start |
+| this engine, MTP drafts, window 3 | 255.9 | 230.2 |
+| **this engine, DFlash2 (the default)** | **327.7** | 194.8 |
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/upstream-0.2.28-dark.png">
+  <img src="img/upstream-0.2.28-light.png" alt="Qwen4-35B-A3B IQ4_XS decode on one RX 7900 XTX: upstream Strata 0.2.28 with MTP drafts, this engine with MTP drafts, this engine with DFlash2 drafts">
+</picture>
+
+- **Same drafter (MTP, window 3):** this engine is 1.77x upstream on code and 1.84x on prose. Tokens per round are
+  the same (2.40 against 2.43 on code), so the gap is the cost of a round: 16.6 ms upstream, 9.5 ms here.
+- **Best against best:** 2.27x on code (327.7 against 144.6).
+- **Why upstream is slower here:** its Qwen4 speed-ups are compiled for NVIDIA only (`cmake/strata_geometry.cmake`:
+  the HIP q4_lite build was "measured on no AMD card"), and its DFlash2 loader still refuses the Qwen4 drafter's
+  shape (`src/core/dflash2.cpp:232`).
+- **Prose across drafters is not a fair pair:** MTP and DFlash2 write different text after the first tokens (see
+  step 4), so 230.2 against 194.8 says nothing by itself. It is worth a server check: see NEXT.md.
+- **The size of a rebase:** this tree is on engine 0.1.49.1. Against upstream, 138 shared source files differ, 126
+  exist only upstream and 25 only here. The RDNA3 fork (`nicejunjie/Strata-rdna3`) is 87 commits past the branch
+  point: prompt planning, two-card work and crash fixes, little for Qwen4 decode.
+- **Upstream switches this tree does not have:** `GR_Q32_G`, `GR_Q8_PFS` (hyper-connection read), `SMALL_UNR`,
+  `DFLASH_WMMA` (DFlash2 attention on the matrix cores), `HIP_FAST_DEC`, and the prompt-path `PF_DM16`, `PF_P1A`,
+  `PF_P1A_L2`. None was measured here.
+
+Not in `results.jsonl`: these are CLI runs, not `xbench.py` server rows. Logs: `~/work/rdna3/bench/upstream/logs/`;
+the runner is `~/work/rdna3/bench/upstream/uprun.sh`. Server stopped for the test and started again after.
+
+## Qwen4: toward 500 tok/s, step 6: the MTP layer drafts the first token, 2026-12-06
+
+One change, on by default for IQ4_XS: when DFlash2 is unsure of the first token it drafts, the MTP layer drafts that
+token instead, and DFlash2 picks the rest of its block again to follow it. Server decode is **+2.5% on average**
+(five same-session pairs, 33 of 40 cells faster, every cell faster on its five-pair mean). Drafts only: the verify
+window still decides every token.
+
+| server tok/s, mean of 5 pairs (5 repeats each) | step 5 | step 6 | change |
+|---|---|---|---|
+| greedy, English 4K / 32K | 221.6 / 217.0 | **224.2 / 223.7** | +1.1% / +3.1% |
+| greedy, code 4K / 32K | 286.9 / 257.1 | **292.2 / 264.2** | +1.9% / +2.7% |
+| temperature 1, English 4K / 32K | 208.5 / 208.1 | **212.7 / 216.8** | +2.0% / +4.2% |
+| temperature 1, code 4K / 32K | 273.3 / 256.5 | **278.4 / 263.5** | +1.9% / +2.7% |
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/step6-pairs-dark.png">
+  <img src="img/step6-pairs-light.png" alt="Qwen4-35B-A3B IQ4_XS server decode, step 5 against step 6, greedy and temperature 1, four prompt cells, mean of five pairs">
+</picture>
+
+A single 5-repeat run moves by about 3% on its own (one cell ranged from -7.9% to +11.6% across pairs), so the claim
+rests on the 40 paired cells: mean +2.53%, standard error 0.65. Greedy +2.3%, temperature 1 +2.8%, English +2.6%,
+code +2.4%. Prompt speed is unchanged within noise (4K: 3,821-3,861 against 3,846-3,894 tok/s; 32K equal). Three
+pairs were run by hand with `--no-record`; two are in `results.jsonl` (`step 6 (greedy)`, `step 6 (temp 1)` and their
+`step 5, paired with step 6` partners).
+
+**Why it works.** On the benchmark's 4K prompts the MTP layer's first draft is right more often than DFlash2's:
+
+| first draft right | DFlash2 | MTP layer |
+|---|---|---|
+| greedy, English / code | 0.662 / 0.751 | 0.732 / 0.850 |
+| temperature 1, English / code | 0.607 / 0.730 | 0.717 / 0.816 |
+
+DFlash2 drafts a block of seven tokens in one pass, so it stays the drafter for tokens two and later. A window ends at
+its first wrong draft, so the first token is the one that matters most.
+
+**The rule** (`STRATA_DF_MTP1=1`, `src/program/generate.cpp`):
+
+- DFlash2 drafts its block as before. If its first token comes with probability 0.7 or more (`STRATA_DF_MTP1_TH`),
+  nothing else runs.
+- Below 0.7 the MTP layer drafts one token (0.59 ms). If it differs from DFlash2's, DFlash2's selector walks its block
+  again from that token (`Dflash2Drafter::reselect`, one small launch) so tokens two and later follow it.
+- In the rounds the MTP layer does not draft, its K/V for the accepted cells is still written, so its next draft sees
+  them. That pass does not wait: it runs behind the next verify window (`MtpDrafter::prefill_behind`, 0.016 ms of
+  host time against 0.18 ms waited; same drafts, +0.7 to +0.9% in three of three CLI pairs).
+  `STRATA_DF_MTP1_BEHIND=0` waits for it.
+- Running the MTP layer in every round costs more than it returns (offline estimate -0.7% to +2.6%; the rule above
+  +1.5% to +5.1% on the same logged rounds).
+
+**CLI** (`rdna3/q4quick.sh`, 512 greedy tokens): switch off, the same tokens as step 5 (hash `34e4c977`, 327.8 code /
+194.9 prose). Switch on: 318.2 code / 221.4 prose. The text differs after the first changed window (hash `548c750b`),
+so this pair is not like for like; on this one code prompt the rule loses 3%, on the prose prompt it gains 14%. The
+server pairs above are the measure.
+
+**Checks.**
+
+- Flash-Next identity (shared code changed: `mtp.cpp`, `dflash2.cpp`, `dflash2.cu`, `generate.cpp`):
+  `tools/quant_quality.py run --config ../bench/fn-identity/fn.json`, 5 x 999 positions, byte-identical to `lut.tsv`
+  (`bench/fn-identity/s6.tsv`).
+- Output: nothing in the model path changed. A draft only chooses which tokens a window checks.
+- A three-turn chat on the server: the third turn reused 680 tokens and decoded at 305 tok/s. Three streaming
+  requests cut off mid-reply: the server kept answering.
+
+**Tried in this step, not adopted.**
+
+| idea | result |
+|---|---|
+| MTP drafts alone on the server again (NEXT.md item 7): `XARGS="--draft mtp --spec 3"`, 5 repeats, not recorded | greedy English 212.1 / 204.1, code 238.2 / 225.6; temperature 1 English 213.6 / 197.0, code 4K 231.9. DFlash2 still wins or ties everywhere, so no per-conversation choice of drafter |
+| drafts picked with the sampler's own random draw at temperature 1 ("coupled" drafts), for DFlash2's selector | fixed windows of 6, six prompts: 2.59 tokens a round with plain picks, 2.36 with one shared uniform (-9%: it fails whenever the two lists order their top candidates differently). With per-token noise on both sides (`STRATA_SPEC_GUMBEL=1`): 2.72 against 2.72. No gain; the code was removed (patch: `~/work/rdna3/bench/step6/coupled-experiment.patch`) |
+| the same for the MTP layer (`STRATA_SPEC_COUPLED=1`, already in the engine), windows of 3 | 2.12 plain against 2.08 coupled; with `STRATA_SPEC_GUMBEL=1` 2.15 against 2.14. No gain |
+| `STRATA_DF2_FORK=1` (the drafter on two streams) | drafter 1.654 -> 1.690 ms a round |
+| `STRATA_GU_SWIGLU=1` | no effect (the expert kernels in use bypass it) |
+| `--mtp-q4 all` | the MTP step 0.59 -> 0.53 ms; too small to matter at one step in four rounds |
+
+The sampler's draw was checked while testing the coupled drafts: 346 of 358 sampled rows are the pick that
+`Philox(seed, position)` predicts from the row's own top probabilities (the rest fall past the top six).
+
+Logs and traces: `~/work/rdna3/bench/step6/` (`pairs.out`, `record.out`, `sim.py`, the per-round traces).

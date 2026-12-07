@@ -53,6 +53,7 @@
 //     version was O(k*n) with a serial `exp` inside.
 #include "strata/kernels/router_top10.hpp"
 #include "resident_plan_dev.cuh"
+#include "router_top10_dev.cuh"
 
 #include <cuda_runtime.h>
 
@@ -280,123 +281,28 @@ __global__ void __launch_bounds__(64) router_top10_wave_kernel(const float* __re
 // Same expressions, same operands: the ids and weights are bitwise those of router_top10_kernel (hip_router_fast
 // checks it on 65,536 rows with ties, near-ties, NaN rows and the forced serial path). STRATA_HIP_ROUTER_OLD=1: the
 // kernel above.
-template <bool FORCE_SERIAL>
-__device__ __forceinline__ void router_top10_fast_body(const float* __restrict__ logits, int n_tokens, int n_expert, int k,
-                                                       int* __restrict__ ids, float* __restrict__ weights) {
-    extern __shared__ unsigned char s_raw[];
-    const size_t taken_bytes = ((size_t) n_expert + 15u) & ~(size_t) 15u;
-    double* s_ex = (double*) (s_raw + taken_bytes);
-    __shared__ float s_red[RT_MAX_THREADS / 32];
-    __shared__ double s_dred[RT_MAX_THREADS / 32];
-    __shared__ float s_inv;
-    const int t = blockIdx.x;
-    if (t >= n_tokens) return;
-    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
-    const int nt = blockDim.x, nw = (nt + 31) >> 5;
-    const float* l = logits + (size_t) t * n_expert;
-    // the max: as router_top10_kernel (exact, order-independent)
-    float mx = -INFINITY;
-    for (int e = tid; e < n_expert; e += nt) mx = fmaxf(mx, l[e]);
-    for (int off = 16; off > 0; off >>= 1) mx = fmaxf(mx, __shfl_down_sync(0xffffffffu, mx, off));
-    if (lane == 0) s_red[warp] = mx;
-    __syncthreads();
-    if (tid < 32) {
-        float v = (tid < nw) ? s_red[tid] : -INFINITY;
-        for (int off = 16; off > 0; off >>= 1) v = fmaxf(v, __shfl_down_sync(0xffffffffu, v, off));
-        if (tid == 0) s_red[0] = v;
-    }
-    __syncthreads();
-    mx = s_red[0];
-    // the exponentials (the same expression), and a tree sum of them for the bracket
-    double part = 0.0;
-    for (int e = tid; e < n_expert; e += nt) {
-        const double x = exp((double) l[e] - (double) mx);
-        s_ex[e] = x;
-        part += x;
-    }
-    for (int off = 16; off > 0; off >>= 1) part += __shfl_xor_sync(0xffffffffu, part, off);
-    if (lane == 0) s_dred[warp] = part;
-    __syncthreads();
-    double tot = 0.0;
-    for (int w = 0; w < nw; ++w) tot += s_dred[w];
-    const double lo = tot * (1.0 - 0x1p-40), hi = tot * (1.0 + 0x1p-40);
-    const float f_lo = (float) (1.0 / hi), f_hi = (float) (1.0 / lo);
-    float inv;
-    if (!FORCE_SERIAL && tot >= 1.0 && hi < 1e300 && f_lo == f_hi) {
-        inv = f_lo;
-    } else {   // block-uniform (every thread computed the same tot): the serial sum, exactly as router_top10_kernel
-        if (tid == 0) {
-            double sum = 0.0;
-            for (int e = 0; e < n_expert; ++e) sum += s_ex[e];
-            s_inv = (float) (1.0 / sum);
-        }
-        __syncthreads();
-        inv = s_inv;
-    }
-    if (warp != 0) return;   // (router_topk_plan_kernel's other warps go on to its barrier: nothing below touches them)
-    // wave 0: lane holds experts lane + 32 j; p is router_top10_kernel's expression
-    constexpr int PER = 16;
-    float pv[PER];
-    unsigned live = 0;
-#pragma unroll
-    for (int j = 0; j < PER; ++j) {
-        const int e = lane + 32 * j;
-        pv[j] = -INFINITY;
-        if (e < n_expert) { pv[j] = (float) (s_ex[e] * inv); live |= 1u << j; }
-    }
-    float my_w = 0.0f;
-    int my_id = 0, nsel = 0;
-    for (int i = 0; i < k; ++i) {
-        float bv = -INFINITY;
-        int bi = n_expert;   // a sentinel that loses to every real index
-#pragma unroll
-        for (int j = 0; j < PER; ++j)
-            if (((live >> j) & 1u) && pv[j] > bv) { bv = pv[j]; bi = lane + 32 * j; }
-        for (int off = 16; off > 0; off >>= 1) {
-            const float ov = __shfl_xor_sync(0xffffffffu, bv, off);
-            const int oi = __shfl_xor_sync(0xffffffffu, bi, off);
-            if (ov > bv || (ov == bv && oi < bi)) { bv = ov; bi = oi; }
-        }
-        if (bi >= n_expert) break;   // as router_top10_kernel: no rank i or later is written (every p left is NaN)
-        if ((bi & 31) == lane) live &= ~(1u << (bi >> 5));
-        if (lane == i) { my_w = bv; my_id = bi; }
-        nsel = i + 1;
-    }
-    if (nsel == k) {
-        double s = 0.0;
-        for (int i = 0; i < k; ++i) s += (double) __shfl_sync(0xffffffffu, my_w, i);
-        const double sc = fmax(s, 6.103515625e-05);       // 2**-14
-        if (lane < k) {
-            ids[(size_t) t * k + lane] = my_id;
-            weights[(size_t) t * k + lane] = (float) ((double) my_w / sc);
-        }
-    } else {   // router_top10_kernel's tail exactly: unwritten ranks keep what the buffer held and are renormalised too
-        if (lane < nsel) { ids[(size_t) t * k + lane] = my_id; weights[(size_t) t * k + lane] = my_w; }
-        __threadfence();
-        if (lane == 0) {
-            double s = 0.0;
-            for (int i = 0; i < k; ++i) s += (double) weights[(size_t) t * k + i];
-            const double sc = fmax(s, 6.103515625e-05);
-            for (int i = 0; i < k; ++i)
-                weights[(size_t) t * k + i] = (float) ((double) weights[(size_t) t * k + i] / sc);
-        }
-    }
-}
-
-template <bool FORCE_SERIAL>
+// rdna3 fork, STRATA_ROUTER_THRESH=1 (THRESH, and PER 8 slots a lane where n_expert <= 256): the picks from a bounded
+// candidate set instead of the k serial wave-wide rounds (router_top10_dev.cuh); the same ids and weights.
+template <bool FORCE_SERIAL, bool THRESH = false, int PER = 16>
 __global__ void router_top10_fast_kernel(const float* __restrict__ logits, int n_tokens, int n_expert, int k,
                                          int* __restrict__ ids, float* __restrict__ weights) {
-    router_top10_fast_body<FORCE_SERIAL>(logits, n_tokens, n_expert, k, ids, weights);
+    router_top10_fast_body<FORCE_SERIAL, THRESH, PER>(logits, n_tokens, n_expert, k, ids, weights, (int) blockIdx.x,
+                                                      (int) threadIdx.x, (int) blockDim.x);
+}
+bool router_thresh_on() {
+    static const bool on = [] { const char* v = std::getenv("STRATA_ROUTER_THRESH"); return v != nullptr && v[0] == '1'; }();
+    return on;
 }
 // rdna3 fork (STRATA_ROUTE_PLAN=1): the window's top-k and the all-resident plan in ONE launch.  Block t is
 // router_top10_fast_kernel's block t (the same body: the same ids and weights); each block then takes a ticket, and the
 // last block runs resident_plan_dev on the finished ids - the plan resident_plan_kernel builds from them - and resets
 // the counter for the next replay.  Saves a launch a layer (~6 us on gfx1100).
 __device__ unsigned int g_route_plan_ticket = 0;
-template <bool FORCE_SERIAL>
+template <bool FORCE_SERIAL, bool THRESH = false, int PER = 16>
 __global__ void router_topk_plan_kernel(const float* __restrict__ logits, int n_tokens, int n_expert, int k,
                                         int* __restrict__ ids, float* __restrict__ weights, RoutePlanArgs pa) {
-    router_top10_fast_body<FORCE_SERIAL>(logits, n_tokens, n_expert, k, ids, weights);
+    router_top10_fast_body<FORCE_SERIAL, THRESH, PER>(logits, n_tokens, n_expert, k, ids, weights, (int) blockIdx.x,
+                                                      (int) threadIdx.x, (int) blockDim.x);
     __shared__ bool s_last;
     __threadfence();                       // this block's ids and weights, before its ticket
     __syncthreads();
@@ -414,6 +320,19 @@ void launch_generic(const float* logits, int n_tokens, int n_expert, int k, int*
     threads = (threads + 31) & ~31;
     const size_t taken_bytes = ((size_t) n_expert + 15u) & ~(size_t) 15u;
     const size_t smem = taken_bytes + (size_t) n_expert * sizeof(double) + (size_t) n_expert * sizeof(float);
+    // mode 3: the THRESH kernel, 4: it on the serial-sum path (both the test's); mode 1 takes it under STRATA_ROUTER_THRESH=1
+    if (mode == 3 || mode == 4 || (mode == 1 && router_thresh_on())) {
+        const cudaStream_t s = (cudaStream_t) stream;
+        const bool p8 = n_expert <= 256;
+        if (mode == 4) {
+            if (p8) router_top10_fast_kernel<true, true, 8><<<(unsigned) n_tokens, threads, smem, s>>>(logits, n_tokens, n_expert, k, ids, weights);
+            else router_top10_fast_kernel<true, true, 16><<<(unsigned) n_tokens, threads, smem, s>>>(logits, n_tokens, n_expert, k, ids, weights);
+        } else {
+            if (p8) router_top10_fast_kernel<false, true, 8><<<(unsigned) n_tokens, threads, smem, s>>>(logits, n_tokens, n_expert, k, ids, weights);
+            else router_top10_fast_kernel<false, true, 16><<<(unsigned) n_tokens, threads, smem, s>>>(logits, n_tokens, n_expert, k, ids, weights);
+        }
+        return;
+    }
     if (mode == 1) {
         router_top10_fast_kernel<false><<<(unsigned) n_tokens, threads, smem, (cudaStream_t) stream>>>(
             logits, n_tokens, n_expert, k, ids, weights);
@@ -435,7 +354,7 @@ bool router_top10_variant(const float* logits, int n_tokens, int n_expert, int k
                           void* stream, int variant) {
 #if defined(__HIPCC__)
     if (n_tokens <= 0 || n_expert <= 64 || n_expert > 512 || k <= 0 || k > 32) return false;
-    if (variant < 0 || variant > 2) return false;
+    if (variant < 0 || variant > 4) return false;
     launch_generic(logits, n_tokens, n_expert, k, ids, weights, stream, variant);
     return cudaGetLastError() == cudaSuccess;
 #else
@@ -534,8 +453,15 @@ bool router_topk_resident_plan(const float* logits, int n_tokens, int n_expert, 
         return false;
     const size_t taken_bytes = ((size_t) n_expert + 15u) & ~(size_t) 15u;
     const size_t smem = taken_bytes + (size_t) n_expert * sizeof(double) + (size_t) n_expert * sizeof(float);
-    router_topk_plan_kernel<false><<<(unsigned) n_tokens, threads, smem, (cudaStream_t) stream>>>(logits, n_tokens, n_expert, k,
-                                                                                                 ids, weights, pa);
+    if (router_thresh_on() && n_expert <= 256)
+        router_topk_plan_kernel<false, true, 8><<<(unsigned) n_tokens, threads, smem, (cudaStream_t) stream>>>(logits, n_tokens, n_expert, k,
+                                                                                                         ids, weights, pa);
+    else if (router_thresh_on())
+        router_topk_plan_kernel<false, true, 16><<<(unsigned) n_tokens, threads, smem, (cudaStream_t) stream>>>(logits, n_tokens, n_expert, k,
+                                                                                                          ids, weights, pa);
+    else
+        router_topk_plan_kernel<false><<<(unsigned) n_tokens, threads, smem, (cudaStream_t) stream>>>(logits, n_tokens, n_expert, k,
+                                                                                                     ids, weights, pa);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) { std::fprintf(stderr, "router_topk_resident_plan: %s\n", cudaGetErrorString(e)); std::exit(1); }
     return true;

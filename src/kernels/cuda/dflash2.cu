@@ -666,14 +666,14 @@ __global__ void topk_merge_kernel(const float* __restrict__ cval, const int32_t*
 // ---- the selector's walk: one block of 256 threads
 __global__ void select_kernel(const float* __restrict__ hp, const float* __restrict__ unary, const int32_t* __restrict__ tok,
                               const uint16_t* __restrict__ pred_cb, const uint16_t* __restrict__ succ_cb, int rank, int rows,
-                              const int32_t* __restrict__ anchor_tok, int32_t* __restrict__ out_tok, float* __restrict__ out_prob) {
+                              const int32_t* __restrict__ anchor_tok, int32_t* __restrict__ out_tok, float* __restrict__ out_prob, int row0) {
     __shared__ float vp[256];
     __shared__ float sc[kDf2TopK];
     __shared__ int prev;
     const int tid = threadIdx.x, w = tid >> 5, lane = tid & 31;
     if (tid == 0) prev = *anchor_tok;
     __syncthreads();
-    for (int i = 0; i < rows; ++i) {
+    for (int i = row0; i < rows; ++i) {   // row0 > 0 (df2_select's re-walk): rows 0 .. row0 - 1 are given, *anchor_tok is the token at row0 - 1
         vp[tid] = bf16f(pred_cb[(size_t) prev * rank + tid]) * hp[(size_t) i * rank + tid];
         __syncthreads();
         for (int j = w * 2; j < w * 2 + 2; ++j) {
@@ -883,9 +883,9 @@ void df2_topk(const float* logits, int n, const int32_t* idx_map, int rows, uint
 }
 
 void df2_select(const float* hp, const float* unary, const int32_t* tok, const uint16_t* pred_cb, const uint16_t* succ_cb, int rank, int rows,
-                const int32_t* anchor_tok, int32_t* out_tok, float* out_prob, void* stream) {
+                const int32_t* anchor_tok, int32_t* out_tok, float* out_prob, void* stream, int row0) {
     if (rank != 256) throw std::invalid_argument("df2_select: the selector rank must be 256");
-    select_kernel<<<1, 256, 0, (cudaStream_t) stream>>>(hp, unary, tok, pred_cb, succ_cb, rank, rows, anchor_tok, out_tok, out_prob);
+    select_kernel<<<1, 256, 0, (cudaStream_t) stream>>>(hp, unary, tok, pred_cb, succ_cb, rank, rows, anchor_tok, out_tok, out_prob, row0);
     check("select");
 }
 

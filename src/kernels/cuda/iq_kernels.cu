@@ -5,6 +5,7 @@
 // MIT license, third_party/ggml/LICENSE).  The block structs and codebook grids come from its ggml-common.h,
 // included unchanged.
 #include "strata/kernels/iq_kernels.hpp"
+#include "strata/kernels/native_mmvq.hpp"   // rdna3 fork: native_swiglu_entries_with_deferred
 #include "strata/core/sm75_series.hpp"
 #include "strata/core/sm120_series.hpp"
 #include "strata/kernels/gfx_arch.hpp"
@@ -5390,6 +5391,8 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
             hadamard_rows(h, h, cap_entries, L.n_ff, L.had_block, L.d_signs, s);
         quantize_q8_1_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(h, hq, nh);
     } else {
+        // rdna3 fork STRATA_SH_DOWN_DEFER: with a held shared-expert down GEMV in the same launch (the same bytes)
+        if (!native_swiglu_entries_with_deferred(gate, up, grp_start, n_groups, (int) L.n_ff, hq, (unsigned) ((nh + 255) / 256), s))
         swiglu_q8_1_entries_kernel<<<(unsigned) ((nh + 255) / 256), 256, 0, s>>>(gate, up, grp_start, n_groups,
                                                                                 (int) L.n_ff, hq);
     }

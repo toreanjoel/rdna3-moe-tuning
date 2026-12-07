@@ -282,6 +282,12 @@ static bool mmvf_aux_multi_enabled() {
     }();
     return on;
 }
+// rdna3 fork STRATA_ROUTE_RR: whether the call below would launch bf16_f32_mmvf_multi_kernel<256, ...> (its first branch)
+bool bf16_mmvf_multi_aux_block256(const float* x, int64_t ldx, int64_t n_in, int n_tok) {
+    static const bool rows = [] { const char* v = std::getenv("STRATA_MMVF_ROWS"); return v && v[0] == '1'; }();
+    return !rows && n_tok >= 2 && n_tok <= 8 && n_in > 0 && (n_in & 1) == 0 && (ldx & 1) == 0 && x &&
+           (reinterpret_cast<uintptr_t>(x) & 7u) == 0 && mmvf_aux_multi_enabled() && mmvf_block_size(n_in) == 256;
+}
 bool bf16_gemv_fp32_mmvf_multi_aux(const float* x, int64_t ldx, const uint16_t* w, float* y, int64_t ldy,
                                    int64_t n_in, int64_t n_out, int n_tok, const uint16_t* w_aux, float* y_aux,
                                    int64_t ldy_aux, void* stream) {

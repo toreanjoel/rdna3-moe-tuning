@@ -61,6 +61,9 @@ public:
     /// then the block for `anchor` (the last committed token, at pos0 + n_new).  `drafts` / `probs` get kDrafts entries (the
     /// selector's pick and its probability).  The taps pointer must be the same device buffer on every call (graphs are captured on it).
     bool draft(const float* taps_dev, int n_new, int64_t pos0, int32_t anchor, int32_t* drafts, float* probs, std::string& err);
+    /// rdna3 fork (hybrid first draft): the selector's walk again over the last draft()'s block with draft 0 given as `first`
+    /// (another drafter's token): drafts[1..] and probs[1..] are rewritten to follow it, drafts[0] = first (probs[0] untouched).
+    bool reselect(int32_t first, int32_t* drafts, float* probs, std::string& err);
 
     /// Captures the eight round graphs (n_new = 1..8) on `taps` now, so no round pays for a capture.
     bool prepare(const float* taps_dev, std::string& err);

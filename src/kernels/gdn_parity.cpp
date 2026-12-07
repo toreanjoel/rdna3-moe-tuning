@@ -520,6 +520,95 @@ int main(int argc, char** argv) {
         bad += ab_bad + sn_bad;
     }
 
+    // ================= 5b. STRATA_GDN_FUSE: gdn_conv_step_fused == gdn_conv_ab_multi + gdn_step_norm_multi =================
+    // The fused kernel computes each head's conv rows and gates as its prologue.  Both shapes (this geometry's 48 value
+    // heads / 2560 inputs and Qwen4-35B's 32 / 2048), T = 1..8, with and without the q8_1 image: memcmp on h, gate,
+    // beta, y and the q8_1 bytes, and the state must stay as it was.
+    {
+        struct Shape { int hk, hv, ne; };
+        int f_bad = 0, f_n = 0;
+        for (const Shape sh : {Shape{h_k, h_v, 2560}, Shape{16, 32, 2048}}) {
+            const int qk = S * sh.hk, C = 2 * qk + S * sh.hv, vd = S * sh.hv, ne = sh.ne, hv = sh.hv, hk = sh.hk;
+            const float eps = 1e-6f;
+            auto bf16_of = [](float f) { uint32_t u; std::memcpy(&u, &f, 4); return (uint16_t) (u >> 16); };
+            auto devf = [&](const std::vector<float>& v) {
+                void* p = nullptr;
+                check(cudaMalloc(&p, v.size() * 4 + 64), "m5b");
+                check(cudaMemcpy(p, v.data(), v.size() * 4, cudaMemcpyHostToDevice), "u5b");
+                return (float*) p;
+            };
+            auto zeros = [&](size_t bytes) {
+                void* p = nullptr;
+                check(cudaMalloc(&p, bytes + 64), "z5b");
+                check(cudaMemset(p, 0, bytes + 64), "z5b0");
+                return p;
+            };
+            auto down = [&](void* h, const void* d, size_t bytes) {
+                check(cudaMemcpy(h, d, bytes, cudaMemcpyDeviceToHost), "d5b");
+            };
+            std::vector<uint16_t> wa((size_t) hv * ne), wb((size_t) hv * ne);
+            for (auto& w : wa) w = bf16_of(gauss(rng) * 0.05f);
+            for (auto& w : wb) w = bf16_of(gauss(rng) * 0.05f);
+            std::vector<float> dt((size_t) hv), sa((size_t) hv), gm((size_t) S), cw((size_t) C * 4), hist((size_t) C * 3),
+                st0((size_t) S * hv * S);
+            for (auto& v : dt) v = gauss(rng);
+            for (auto& v : sa) v = -(0.1f + (float) (rng() % 100) / 50.0f);
+            for (auto& v : gm) v = 1.0f + 0.1f * gauss(rng);
+            for (auto& v : cw) v = gauss(rng) * 0.3f;
+            for (auto& v : hist) v = gauss(rng);
+            for (auto& v : st0) v = gauss(rng) * 0.1f;
+            uint16_t *d_wa = nullptr, *d_wb = nullptr;
+            check(cudaMalloc(&d_wa, wa.size() * 2), "wa"); check(cudaMalloc(&d_wb, wb.size() * 2), "wb");
+            check(cudaMemcpy(d_wa, wa.data(), wa.size() * 2, cudaMemcpyHostToDevice), "wa1");
+            check(cudaMemcpy(d_wb, wb.data(), wb.size() * 2, cudaMemcpyHostToDevice), "wb1");
+            float *d_dt = devf(dt), *d_sa = devf(sa), *d_gm = devf(gm), *d_cw = devf(cw), *d_hist = devf(hist);
+            for (int T = 1; T <= strata::kernels::kVerifyMaxT; ++T) {
+                for (int withq = 0; withq < 2; ++withq) {
+                    std::vector<float> qkv((size_t) T * C), x((size_t) T * ne), z((size_t) T * vd);
+                    for (auto& v : qkv) v = gauss(rng);
+                    for (auto& v : x) v = gauss(rng);
+                    for (auto& v : z) v = gauss(rng);
+                    float *d_qkv = devf(qkv), *d_x = devf(x), *d_z = devf(z), *d_s1 = devf(st0), *d_s2 = devf(st0);
+                    const size_t xq_bytes = (size_t) T * vd / 32 * 36;
+                    auto d_h1 = (float*) zeros((size_t) T * C * 4), d_h2 = (float*) zeros((size_t) T * C * 4);
+                    auto d_g1 = (float*) zeros((size_t) T * hv * 4), d_g2 = (float*) zeros((size_t) T * hv * 4);
+                    auto d_b1 = (float*) zeros((size_t) T * hv * 4), d_b2 = (float*) zeros((size_t) T * hv * 4);
+                    auto d_y1 = (float*) zeros((size_t) T * vd * 4), d_y2 = (float*) zeros((size_t) T * vd * 4);
+                    void* d_q1 = withq ? zeros(xq_bytes) : nullptr;
+                    void* d_q2 = withq ? zeros(xq_bytes) : nullptr;
+                    strata::kernels::gdn_conv_ab_multi(d_hist, d_qkv, d_cw, d_h1, C, 2 * hk, eps, T, 0, false, d_x, d_wa, d_wb,
+                                                       d_dt, d_sa, d_g1, d_b1, ne, hv, nullptr);
+                    strata::kernels::gdn_step_norm_multi(d_s1, d_h1, C, d_g1, d_b1, d_z, d_gm, eps, d_y1, hk, hv, T, nullptr,
+                                                         nullptr, 0, d_q1);
+                    strata::kernels::gdn_conv_step_fused(d_s2, d_hist, d_qkv, d_cw, d_h2, C, eps, d_x, d_wa, d_wb, d_dt, d_sa,
+                                                         d_g2, d_b2, ne, d_z, d_gm, eps, d_y2, hk, hv, T, nullptr, d_q2);
+                    check(cudaDeviceSynchronize(), "sync5b");
+                    auto same = [&](const void* a, const void* b, size_t bytes) {
+                        std::vector<uint8_t> ha(bytes), hb(bytes);
+                        down(ha.data(), a, bytes); down(hb.data(), b, bytes);
+                        return std::memcmp(ha.data(), hb.data(), bytes) == 0;
+                    };
+                    const bool ok_h = same(d_h1, d_h2, (size_t) T * C * 4), ok_g = same(d_g1, d_g2, (size_t) T * hv * 4),
+                               ok_b = same(d_b1, d_b2, (size_t) T * hv * 4), ok_y = same(d_y1, d_y2, (size_t) T * vd * 4),
+                               ok_q = !withq || same(d_q1, d_q2, xq_bytes), ok_s = same(d_s1, d_s2, st0.size() * 4);
+                    ++f_n;
+                    if (!(ok_h && ok_g && ok_b && ok_y && ok_q && ok_s)) {
+                        std::printf("    *** gdn_conv_step_fused h_v %d T=%d%s differs:%s%s%s%s%s%s ***\n", hv, T, withq ? " +q8_1" : "",
+                                    ok_h ? "" : " h", ok_g ? "" : " gate", ok_b ? "" : " beta", ok_y ? "" : " y",
+                                    ok_q ? "" : " q8_1", ok_s ? "" : " state");
+                        ++f_bad;
+                    }
+                    for (void* p : {(void*) d_qkv, (void*) d_x, (void*) d_z, (void*) d_s1, (void*) d_s2, (void*) d_h1, (void*) d_h2,
+                                    (void*) d_g1, (void*) d_g2, (void*) d_b1, (void*) d_b2, (void*) d_y1, (void*) d_y2, d_q1, d_q2})
+                        if (p) cudaFree(p);
+                }
+            }
+            for (void* p : {(void*) d_wa, (void*) d_wb, (void*) d_dt, (void*) d_sa, (void*) d_gm, (void*) d_cw, (void*) d_hist}) cudaFree(p);
+        }
+        std::printf("  %-42s %s (%d cases)\n", "gdn_conv_step_fused == conv_ab + step", f_bad ? "*** NO ***" : "bitwise", f_n);
+        bad += f_bad;
+    }
+
     // ================= 6. the layer-batched commit (engine-latency), bitwise against the per-layer calls =================
     // gdn_commit_layers runs every layer's conv-history commit and state commit in one launch each; the per-layer loop
     // (gdn_conv_commit + gdn_step_norm_multi with n_keep, no outputs) is the reference.  Several layers with their own

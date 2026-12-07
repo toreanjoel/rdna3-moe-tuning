@@ -34,6 +34,9 @@
 #include "q8_1_il.cuh"
 #endif
 #include "strata/kernels/pdl.hpp"
+#include "router_top10_dev.cuh"
+#include "strata/kernels/bf16_bits.hpp"
+#include "resident_plan_dev.cuh"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -1190,16 +1193,15 @@ static bool s26_tsum_on() {
 
 // S26 STRATA_LFUSE (PAIR): blocks n_out.. compute the same rows of w2 into y2 (two matrices of one shape on one
 // input in one launch; each output's code is the single matrix's)
+// (the body takes the block's index: rdna3 fork q8_0_pair_route_kernel runs it in all but its first blocks)
 template<typename F, int NCOLS, int NW, int ROWS, bool TS = false, bool PAIR = false>
-__launch_bounds__(NW * WARP, (ROWS <= 2 ? 4 : 1))
-__global__ void native_mmvq_multi_kernel(const typename F::Block* __restrict__ w, const Q81Block* x_, float* y_,
-                                         int n_in, int n_out,
-                                         const typename F::Block* __restrict__ w2 = nullptr, float* __restrict__ y2 = nullptr) {
+__device__ __forceinline__ void native_mmvq_multi_body(const typename F::Block* __restrict__ w, const Q81Block* x_, float* y_,
+                                                       int n_in, int n_out, const typename F::Block* __restrict__ w2,
+                                                       float* __restrict__ y2, int bxi) {
     const Q81Block* STRATA_PDL_RESTRICT x = x_;   // __restrict__ below sm_70 only (pdl.hpp, #1469)
     float* STRATA_PDL_RESTRICT y = y_;
     constexpr int BPI = F::BPI * NW / WARPS;           // blocks per iteration scale with the warp count
     const int tid = WARP * int(threadIdx.y) + int(threadIdx.x);
-    int bxi = int(blockIdx.x);
     if constexpr (PAIR) {
         if (bxi >= n_out / ROWS) { bxi -= n_out / ROWS; w = w2; y = y2; }
     }
@@ -1285,6 +1287,13 @@ __global__ void native_mmvq_multi_kernel(const typename F::Block* __restrict__ w
             if (threadIdx.x == i && row0 + i < n_out) y[std::size_t(j) * n_out + row0 + i] = tmp[j][i];
         }
     }
+}
+template<typename F, int NCOLS, int NW, int ROWS, bool TS = false, bool PAIR = false>
+__launch_bounds__(NW * WARP, (ROWS <= 2 ? 4 : 1))
+__global__ void native_mmvq_multi_kernel(const typename F::Block* __restrict__ w, const Q81Block* x_, float* y_,
+                                         int n_in, int n_out,
+                                         const typename F::Block* __restrict__ w2 = nullptr, float* __restrict__ y2 = nullptr) {
+    native_mmvq_multi_body<F, NCOLS, NW, ROWS, TS, PAIR>(w, x_, y_, n_in, n_out, w2, y2, int(blockIdx.x));
 }
 
 // MODEL-UPDATE: the dense Q8_0 projections of Unsloth's files (all of attention, SSM and the shared expert are Q8_0
@@ -1907,13 +1916,13 @@ __global__ void native_mmvq_wave_kernel(const typename F::Block* __restrict__ w,
 // Emulate the generic four-warp partial sums inside one wave's registers.
 // The partial and lane reduction order stays the same, without the LDS exchange
 // and block barrier. Mode 3 is experimental until bitwise and timing checks pass.
+// (the body takes the block's index: rdna3 fork swiglu_entries_wave_kernel runs it in its last blocks)
 template<typename F, int NCOLS>
-__launch_bounds__(256)
-__global__ void native_mmvq_wave_exact_kernel(const typename F::Block* __restrict__ w,
-                                             const Q81Block* __restrict__ x,
-                                             float* __restrict__ y, int n_in, int n_out) {
+__device__ __forceinline__ void native_mmvq_wave_exact_body(const typename F::Block* __restrict__ w,
+                                                            const Q81Block* __restrict__ x,
+                                                            float* __restrict__ y, int n_in, int n_out, int bx) {
     const int lane = int(threadIdx.x) & 31;
-    const int row = int(blockIdx.x) * 8 + int(threadIdx.x) / 32;
+    const int row = bx * 8 + int(threadIdx.x) / 32;
     if (row >= n_out) return;
     const int blocks_per_row = n_in / F::DIV;
     const int x_stride = n_in / Q8K;
@@ -1937,6 +1946,53 @@ __global__ void native_mmvq_wave_exact_kernel(const typename F::Block* __restric
         v = warp_sum(v);
         if (lane == 0) y[std::size_t(j) * n_out + row] = v;
     }
+}
+template<typename F, int NCOLS>
+__launch_bounds__(256)
+__global__ void native_mmvq_wave_exact_kernel(const typename F::Block* __restrict__ w,
+                                             const Q81Block* __restrict__ x,
+                                             float* __restrict__ y, int n_in, int n_out) {
+    native_mmvq_wave_exact_body<F, NCOLS>(w, x, y, n_in, n_out, int(blockIdx.x));
+}
+// rdna3 fork STRATA_SH_DOWN_DEFER: iq_kernels.cu's swiglu_q8_1_entries_kernel (its loop, expressions and q8_1_store's
+// reductions, copied: the same bytes; its grid stride is the first sw_blocks blocks) and, in the blocks after those, a
+// deferred Q8_0 GEMV's native_mmvq_wave_exact_kernel rows (one wave a row: the same sums at any block count) - the
+// shared expert's down projection beside the experts' SwiGLU, one launch instead of two
+__device__ __forceinline__ void swiglu_entries_part(const float* __restrict__ gate, const float* __restrict__ up,
+                                                    const int32_t* __restrict__ grp_start,
+                                                    const int32_t* __restrict__ n_groups, int n_ff,
+                                                    Q81Block* __restrict__ hq, int sw_blocks) {
+#pragma clang fp contract(off)
+    const long long lo = (long long) grp_start[0] * n_ff, hi = (long long) grp_start[*n_groups] * n_ff;
+    for (long long i = lo + (long long) blockIdx.x * blockDim.x + threadIdx.x; i < hi;
+         i += (long long) sw_blocks * blockDim.x) {
+        const float g = gate[i];
+        const float xi = (g / (1.0f + __expf(-g))) * up[i];
+        float amax = fabsf(xi), sum = xi;
+#pragma unroll
+        for (int o = 16; o > 0; o >>= 1) {
+            amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, o));
+            sum += __shfl_xor_sync(0xffffffffu, sum, o);
+        }
+        const float d = q8_1_finite(amax / 127.0f);
+        const int8_t q = q8_1_quant(xi, d, amax);
+        const long long ib = i / 32, iqs = i % 32;
+        hq[ib].qs[iqs] = q;
+        if (iqs == 0) hq[ib].ds = q8_1_ds(d, sum);
+    }
+}
+template<int NCOLS>
+__launch_bounds__(256)
+__global__ void swiglu_entries_wave_kernel(const float* __restrict__ gate, const float* __restrict__ up,
+                                           const int32_t* __restrict__ grp_start, const int32_t* __restrict__ n_groups,
+                                           int n_ff, Q81Block* __restrict__ hq, int sw_blocks,
+                                           const Q80Block* __restrict__ w, const Q81Block* __restrict__ x,
+                                           float* __restrict__ y, int n_in, int n_out) {
+    if (int(blockIdx.x) < sw_blocks) {
+        swiglu_entries_part(gate, up, grp_start, n_groups, n_ff, hq, sw_blocks);
+        return;
+    }
+    native_mmvq_wave_exact_body<SmallTraits<Q80Block, 8>, NCOLS>(w, x, y, n_in, n_out, int(blockIdx.x) - sw_blocks);
 }
 #endif
 
@@ -2960,6 +3016,230 @@ void q8_0_pair_launch(const Q80Block* w1, const Q80Block* w2, const Q81Block* x,
         native_mmvq_multi_kernel<F, NCOLS, WARPS, 1, false, true><<<unsigned(2 * n_out), threads, 0, s>>>(w1, x, y1, n_in, n_out, w2, y2);
 }
 
+#if defined(__HIPCC__)
+// rdna3 fork STRATA_ROUTE_SHPAIR: blocks [0, n_tokens) are router_topk_plan_kernel's (the same body, 128 threads: the
+// top-k's sums and picks do not depend on the thread count, hip_router_fast), the last of them to finish builds the
+// plan; the rest are q8_0_pair_launch's blocks, in order. The router blocks come first so they start with the GEMV.
+__device__ unsigned int g_pair_route_ticket = 0;
+// STRATA_SH_SWQ=1 (SW): the shared expert's SwiGLU + q8_1 (native_swiglu_quantize_q8_1_kernel) in the same launch: the
+// last of the 64 blocks of a 32-row group (its 32 gate rows and 32 up rows) quantizes that group for every column, one
+// warp a column, with that kernel's expressions, lanes and reductions - the same bytes, one launch fewer.
+constexpr int kPairSwGroups = 1024;   // n_out / 32 at most
+__device__ unsigned int g_pair_sw_cnt[kPairSwGroups];
+#if defined(__HIPCC__)
+// STRATA_ROUTE_RR (RR): the router GEMV's rows in the launch's first n_expert + 1 blocks - bf16_f32_mmvf_multi_kernel<256,
+// NT> (the aux row last) with 128 threads, each thread two of its threads (t and t + 128: their own accumulators, the
+// same pairs, FMAs and order), the warp sums per those threads' warps (t's lanes are lane for lane theirs), and
+// warp 0's sum over the eight warps' partials: every logit the 256-thread kernel's bits. The top-k blocks wait for
+// the rows' count (they come after every row block, so those are all on the GPU already).
+__device__ unsigned int g_router_rows_done = 0;
+__device__ __forceinline__ float mmvf_warp_sum_rr(float value) {   // native_bf16.cu's mmvf_warp_sum
+#pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1)
+        value += __shfl_xor_sync(0xffffffffu, value, offset, 32);
+    return value;
+}
+template<int NT>
+__device__ __forceinline__ void router_rows_128(const PairRoute& r, int bx, int tid) {
+    const int n_main = r.n_expert;
+    const bool aux = bx >= n_main;
+    const int orow = aux ? bx - n_main : bx;
+    float* y = aux ? r.rr.y_aux : const_cast<float*>(r.logits);
+    const int64_t ldy = aux ? 1 : r.n_expert;
+    const int n_in = r.rr.n_in;
+    const float* x = r.rr.x;
+    const int64_t ldx = r.rr.ldx;
+    const uint32_t* weights2 = reinterpret_cast<const uint32_t*>((aux ? r.rr.w_aux : r.rr.w) + (size_t) orow * n_in);
+    __shared__ float partials[NT][32];
+    if (tid < 32) {
+#pragma unroll
+        for (int k = 0; k < NT; ++k) partials[k][tid] = 0.0f;
+    }
+    __syncthreads();
+    float acc[2][NT];
+#pragma unroll
+    for (int h = 0; h < 2; ++h)
+#pragma unroll
+        for (int k = 0; k < NT; ++k) acc[h][k] = 0.0f;
+#pragma unroll
+    for (int h = 0; h < 2; ++h) {
+        for (int pair = tid + 128 * h; pair < n_in / 2; pair += 256) {
+            const uint32_t weight = __ldg(weights2 + pair);
+            const float w0 = f32_from_bf16((uint16_t) weight), w1 = f32_from_bf16((uint16_t) (weight >> 16));
+#pragma unroll
+            for (int k = 0; k < NT; ++k) {
+                const float2 input = __ldg(reinterpret_cast<const float2*>(x + (size_t) k * ldx) + pair);
+                acc[h][k] = __fmaf_rn(w0, input.x, acc[h][k]);
+                acc[h][k] = __fmaf_rn(w1, input.y, acc[h][k]);
+            }
+        }
+    }
+#pragma unroll
+    for (int h = 0; h < 2; ++h)
+#pragma unroll
+        for (int k = 0; k < NT; ++k) acc[h][k] = mmvf_warp_sum_rr(acc[h][k]);
+    if ((tid & 31) == 0)
+#pragma unroll
+        for (int h = 0; h < 2; ++h)
+#pragma unroll
+            for (int k = 0; k < NT; ++k) partials[k][(tid >> 5) + 4 * h] = acc[h][k];
+    __syncthreads();
+    if (tid < 32) {
+#pragma unroll
+        for (int k = 0; k < NT; ++k) acc[0][k] = mmvf_warp_sum_rr(partials[k][tid]);
+    }
+    if (tid == 0)
+#pragma unroll
+        for (int k = 0; k < NT; ++k) y[(size_t) k * ldy + orow] = acc[0][k];
+}
+#endif
+template<int NCOLS, bool TS, bool SW = false, bool RR = false>
+__launch_bounds__(WARPS * WARP, 4)
+__global__ void q8_0_pair_route_kernel(const Q80Block* __restrict__ w1, const Q81Block* x, float* y1, int n_in, int n_out,
+                                       const Q80Block* __restrict__ w2, float* __restrict__ y2, PairRoute r,
+                                       Q81Block* __restrict__ sw_q = nullptr) {
+    int b = int(blockIdx.x);
+#if defined(__HIPCC__)
+    if constexpr (RR) {
+        const int nr = r.n_expert + 1;
+        const int tid = WARP * int(threadIdx.y) + int(threadIdx.x);
+        if (b < nr) {
+            router_rows_128<NCOLS>(r, b, tid);
+            __threadfence();                   // this row's logits, before its count
+            __syncthreads();
+            if (tid == 0) atomicAdd(&g_router_rows_done, 1u);
+            return;
+        }
+        b -= nr;
+        if (b < r.n_tokens) {
+            if (tid == 0)
+                while (__hip_atomic_load(&g_router_rows_done, __ATOMIC_ACQUIRE, __HIP_MEMORY_SCOPE_AGENT) < unsigned(nr))
+                    __builtin_amdgcn_s_sleep(1);
+            __syncthreads();
+            __threadfence();                   // every row's logits, before the top-k reads them
+        }
+    }
+#endif
+    if (b < r.n_tokens) {
+        const int tid = WARP * int(threadIdx.y) + int(threadIdx.x);
+        router_top10_fast_body<false, true, 8>(r.logits, r.n_tokens, r.n_expert, r.k, r.ids, r.weights, b, tid, WARPS * WARP);
+        __shared__ bool s_last;
+        __threadfence();                       // this block's ids and weights, before its ticket
+        __syncthreads();
+        if (tid == 0) s_last = atomicAdd(&g_pair_route_ticket, 1u) == unsigned(r.n_tokens - 1);
+        __syncthreads();
+        if (!s_last) return;
+        __threadfence();                       // every block's ids, before the plan reads them
+        resident_plan_dev(r.ids, r.pa.n_entries, r.k, r.pa.res, r.n_expert, r.pa.cache_base, r.pa.slot_off, r.pa.blob,
+                          r.pa.plan, r.pa.capx, nullptr, 0, r.pa.plan_err, false, tid);
+        if (tid == 0) g_pair_route_ticket = 0;
+#if defined(__HIPCC__)
+        if (RR && tid == 0) g_router_rows_done = 0;   // (every top-k block is past its wait: they all took tickets)
+#endif
+        return;
+    }
+    native_mmvq_multi_body<SmallTraits<Q80Block, 8>, NCOLS, WARPS, 1, TS, true>(w1, x, y1, n_in, n_out, w2, y2, b - r.n_tokens);
+    if constexpr (SW) {
+        const int bx = b - r.n_tokens;
+        const int grp = (bx < n_out ? bx : bx - n_out) / Q8K;
+        __shared__ bool s_sw_last;
+        __threadfence();                       // this block's gate or up row, before its count
+        __syncthreads();
+        if (threadIdx.x == 0 && threadIdx.y == 0) s_sw_last = atomicAdd(&g_pair_sw_cnt[grp], 1u) == unsigned(2 * Q8K - 1);
+        __syncthreads();
+        if (!s_sw_last) return;
+        __threadfence();                       // the group's 64 rows, before they are read
+        const int lane = int(threadIdx.x);
+        for (int j = int(threadIdx.y); j < NCOLS; j += WARPS) {
+            const int i = j * n_out + grp * Q8K + lane;   // native_swiglu_quantize_q8_1_kernel's element i (n_in = n_out)
+            const float gi = y1[i];
+            const float xi = __fmul_rn(__fdividef(gi, __fadd_rn(1.0f, __expf(-gi))), y2[i]);
+            const float amax = warp_max(fabsf(xi));
+            const float sum = warp_sum(xi);
+            const float d = q8_1_finite(amax / 127.0f);
+            const int8_t q = q8_1_quant(xi, d, amax);
+            sw_q[i / Q8K].qs[i % Q8K] = q;
+            if (i % Q8K == 0) sw_q[i / Q8K].ds = q8_1_ds(d, sum);
+        }
+        if (threadIdx.x == 0 && threadIdx.y == 0) g_pair_sw_cnt[grp] = 0u;
+    }
+}
+template<int NCOLS>
+void q8_0_pair_route_launch(const Q80Block* w1, const Q80Block* w2, const Q81Block* x, float* y1, float* y2, int n_in,
+                            int n_out, const PairRoute& r, cudaStream_t s, Q81Block* sw_q) {
+    const dim3 threads(WARP, WARPS);
+    const size_t taken_bytes = (size_t(r.n_expert) + 15u) & ~size_t(15u);
+    const size_t smem = taken_bytes + size_t(r.n_expert) * (sizeof(double) + sizeof(float));   // router_top10's layout
+    if (r.rr.on) {
+        const unsigned grid_rr = unsigned(r.n_expert + 1 + r.n_tokens + 2 * n_out);
+        if (sw_q != nullptr) q8_0_pair_route_kernel<NCOLS, false, true, true><<<grid_rr, threads, smem, s>>>(w1, x, y1, n_in, n_out, w2, y2, r, sw_q);
+        else q8_0_pair_route_kernel<NCOLS, false, false, true><<<grid_rr, threads, smem, s>>>(w1, x, y1, n_in, n_out, w2, y2, r);
+        return;
+    }
+    const unsigned grid = unsigned(r.n_tokens + 2 * n_out);
+    if (sw_q != nullptr) {
+        if (s26_tsum_on()) q8_0_pair_route_kernel<NCOLS, true, true><<<grid, threads, smem, s>>>(w1, x, y1, n_in, n_out, w2, y2, r, sw_q);
+        else q8_0_pair_route_kernel<NCOLS, false, true><<<grid, threads, smem, s>>>(w1, x, y1, n_in, n_out, w2, y2, r, sw_q);
+        return;
+    }
+    if (s26_tsum_on()) q8_0_pair_route_kernel<NCOLS, true><<<grid, threads, smem, s>>>(w1, x, y1, n_in, n_out, w2, y2, r);
+    else q8_0_pair_route_kernel<NCOLS, false><<<grid, threads, smem, s>>>(w1, x, y1, n_in, n_out, w2, y2, r);
+}
+#endif
+bool native_q8_0_pair_route_ok(int ggml_type, const void* w1, const void* w2, int n_in, int n_out, int ncols,
+                               const PairRoute& r) {
+#if !defined(__HIPCC__)
+    (void) ggml_type; (void) w1; (void) w2; (void) n_in; (void) n_out; (void) ncols; (void) r;
+    return false;
+#else
+    using F = SmallTraits<Q80Block, 8>;
+    // native_mmvq_pair's conditions, and router_topk_resident_plan's for a 128-thread block with 8 experts a lane
+    if (ggml_type != 8 || !g_multi_exact || ncols < 2 || ncols > 8 || n_out <= 0 || n_in <= 0 || n_in % 32 != 0 ||
+        n_in / F::DIV < F::BPI || !w1 || !w2)
+        return false;
+    const auto& reg = q8_packed_registry();
+    if (reg.count(w1) || reg.count(w2)) return false;
+    if (r.rr.on) {   // the caller checked bf16_mmvf_multi_aux_block256; the rows' own needs
+#if defined(__HIPCC__)
+        if (s26_tsum_on() || r.n_tokens != ncols || !r.rr.x || !r.rr.w || !r.rr.w_aux || !r.rr.y_aux || r.rr.n_in <= 0)
+            return false;
+#else
+        return false;
+#endif
+    }
+    return r.logits && r.ids && r.weights && r.pa.res && r.pa.plan && r.n_tokens >= 1 && r.n_tokens <= 8 &&
+           r.n_expert > 64 && r.n_expert <= 256 && r.k >= 1 && r.k <= 32 && r.pa.n_entries == r.n_tokens * r.k &&
+           r.pa.n_entries <= kResidentPlanMax;
+#endif
+}
+bool native_q8_0_pair_route(int ggml_type, const void* w1, const void* w2, const void* x_q8_1, float* y1, float* y2,
+                            int n_in, int n_out, int ncols, const PairRoute& r, void* stream, void* sw_q8_1) {
+    if (!native_q8_0_pair_route_ok(ggml_type, w1, w2, n_in, n_out, ncols, r) || !x_q8_1 || !y1 || !y2 || !stream)
+        return false;
+#if defined(__HIPCC__)
+    if (sw_q8_1 != nullptr && (n_out % Q8K != 0 || n_out / Q8K > kPairSwGroups)) return false;
+    auto* swq = static_cast<Q81Block*>(sw_q8_1);
+    const auto* a = static_cast<const Q80Block*>(w1);
+    const auto* b = static_cast<const Q80Block*>(w2);
+    const auto* x = static_cast<const Q81Block*>(x_q8_1);
+    const auto s = static_cast<cudaStream_t>(stream);
+    switch (ncols) {
+        case 2: q8_0_pair_route_launch<2>(a, b, x, y1, y2, n_in, n_out, r, s, swq); break;
+        case 3: q8_0_pair_route_launch<3>(a, b, x, y1, y2, n_in, n_out, r, s, swq); break;
+        case 4: q8_0_pair_route_launch<4>(a, b, x, y1, y2, n_in, n_out, r, s, swq); break;
+        case 5: q8_0_pair_route_launch<5>(a, b, x, y1, y2, n_in, n_out, r, s, swq); break;
+        case 6: q8_0_pair_route_launch<6>(a, b, x, y1, y2, n_in, n_out, r, s, swq); break;
+        case 7: q8_0_pair_route_launch<7>(a, b, x, y1, y2, n_in, n_out, r, s, swq); break;
+        default: q8_0_pair_route_launch<8>(a, b, x, y1, y2, n_in, n_out, r, s, swq); break;
+    }
+    launch_check();
+    return true;
+#else
+    (void) x_q8_1; (void) y1; (void) y2; (void) stream; (void) sw_q8_1;
+    return false;
+#endif
+}
+
 bool native_mmvq_pair(int ggml_type, const void* w1, const void* w2, const void* x_q8_1, float* y1, float* y2,
                       int n_in, int n_out, int ncols, void* stream) {
     using F = SmallTraits<Q80Block, 8>;
@@ -2990,6 +3270,55 @@ void native_q8_0_mmvq(const void* weights, const void* x_q8_1, float* y,
                        int n_in, int n_out, int ncols, void* stream) {
     if (q8_packed_mmvq(weights, x_q8_1, y, n_in, n_out, ncols, stream)) return;   // STRATA_Q8_PACKED=1 tensors
     small_mmvq<Q80Block, 8>(weights, x_q8_1, y, n_in, n_out, ncols, stream);
+}
+
+// rdna3 fork STRATA_SH_DOWN_DEFER: one Q8_0 GEMV held back for swiglu_entries_wave_kernel (see there)
+namespace {
+struct DeferredWave { const void* w = nullptr; const void* x = nullptr; float* y = nullptr; int n_in = 0, n_out = 0, ncols = 0; };
+thread_local DeferredWave g_deferred;
+}
+bool native_q8_0_mmvq_defer(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols, void* stream) {
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+    // only where native_q8_0_mmvq would launch native_mmvq_wave_exact_kernel<SmallTraits<Q80Block, 8>, ncols>
+    static const int rr = [] { const char* v = std::getenv("STRATA_MMVQ_R"); return v ? std::atoi(v) : 1; }();
+    if (!weights || !x_q8_1 || !y || n_in <= 0 || n_out <= 0 || n_in % 32 != 0 || ncols < 1 || ncols > 8 || g_wave_off ||
+        !g_wave_exact || (ncols > 1 && (rr == 2 || rr == 4)) || q8_packed_registry().count(weights))
+        return false;
+    if (!(!g_wave_shapes || n_in <= 1024 || (n_in <= 2560 && n_out >= 1024))) return false;
+    if (g_deferred.w != nullptr) native_mmvq_deferred_flush(stream);   // (one at a time)
+    g_deferred = DeferredWave{weights, x_q8_1, y, n_in, n_out, ncols};
+    return true;
+#else
+    (void) weights; (void) x_q8_1; (void) y; (void) n_in; (void) n_out; (void) ncols; (void) stream;
+    return false;
+#endif
+}
+void native_mmvq_deferred_flush(void* stream) {
+    if (g_deferred.w == nullptr) return;
+    const DeferredWave d = g_deferred;
+    g_deferred = DeferredWave{};
+    small_mmvq<Q80Block, 8>(d.w, d.x, d.y, d.n_in, d.n_out, d.ncols, stream);   // the call it stood for
+}
+bool native_swiglu_entries_with_deferred(const float* gate, const float* up, const int32_t* grp_start,
+                                         const int32_t* n_groups, int n_ff, void* hq, unsigned sw_blocks, void* stream) {
+#if defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+    if (g_deferred.w == nullptr || sw_blocks == 0) return false;
+    const DeferredWave d = g_deferred;
+    g_deferred = DeferredWave{};
+    const unsigned wb = unsigned((std::size_t(d.n_out) + NATIVE_WAVES_PER_BLOCK - 1) / NATIVE_WAVES_PER_BLOCK);
+    const auto s = static_cast<cudaStream_t>(stream);
+    const auto* w = static_cast<const Q80Block*>(d.w);
+    const auto* x = static_cast<const Q81Block*>(d.x);
+    auto* q = static_cast<Q81Block*>(hq);
+#define STRATA_SEW(N) case N: swiglu_entries_wave_kernel<N><<<sw_blocks + wb, 256, 0, s>>>(gate, up, grp_start, n_groups, n_ff, q, int(sw_blocks), w, x, d.y, d.n_in, d.n_out); break;
+    switch (d.ncols) { STRATA_SEW(1) STRATA_SEW(2) STRATA_SEW(3) STRATA_SEW(4) STRATA_SEW(5) STRATA_SEW(6) STRATA_SEW(7) default: STRATA_SEW(8) }
+#undef STRATA_SEW
+    launch_check();
+    return true;
+#else
+    (void) gate; (void) up; (void) grp_start; (void) n_groups; (void) n_ff; (void) hq; (void) sw_blocks; (void) stream;
+    return false;
+#endif
 }
 
 void native_q8_0_f32(const void* weights, const float* x, void* scratch_q8_1,

@@ -251,6 +251,22 @@ int64_t pipe_chunk_for(int64_t n) {
 }  // namespace
 
 namespace {
+// rdna3 fork STRATA_DF_MTP1: with DFlash2 drafts, the MTP layer drafts a window's first token when the block is unsure of its own.
+// 0 off (default), 1 on, 2 count only (CLI: the MTP runs every round, its token is not used; with STRATA_DF_MTP1_TRACE=<file> a line per round)
+int df_mtp1_env() {
+    static const int v = [] { const char* e = std::getenv("STRATA_DF_MTP1"); return e != nullptr ? std::atoi(e) : 0; }();
+    return v;
+}
+// With STRATA_DF_MTP1: the MTP layer's K/V pass of a round it did not draft in runs behind the next verify window, without a wait
+// (the same drafts, +0.7-0.9%).  STRATA_DF_MTP1_BEHIND=0: the pass is waited for, as the prompt path does it.
+bool df_mtp1_behind() {
+    static const bool v = [] { const char* e = std::getenv("STRATA_DF_MTP1_BEHIND"); return e == nullptr || e[0] != '0'; }();
+    return v;
+}
+float df_mtp1_threshold() {
+    static const float v = [] { const char* e = std::getenv("STRATA_DF_MTP1_TH"); return e != nullptr && std::atof(e) > 0.0 ? (float) std::atof(e) : 0.7f; }();
+    return v;
+}
 // Windows' WDDM driver model: native Windows, or WSL2 (its GPU goes through /dev/dxg to the Windows driver).  There,
 // pinning a large arena into two CUDA contexts leaves WDDM refusing every later allocation (the 5080 + 3090 rig);
 // a Linux driver has no such limit (#253: the 8 GiB cap cost a 4090 + 3060 split 3x of its prompt speed).
@@ -10606,7 +10622,8 @@ int main(int argc, char** argv) {
         // come from Q8_1 x Q8_0 MMQ rather than mmvq: drafts may differ, the target's tokens never.
         static const bool split_mtp_batch = strata::program::draft_kv::split_env_on(std::getenv("STRATA_SPLIT_MTP_BATCH"));
 #if defined(STRATA_HAVE_DFLASH2)
-        const bool mtp_prompt = use_mtp && !use_df2;   // DFlash2 drafts: the MTP layer's prompt K/V is never read
+        // DFlash2 drafts: the MTP layer's prompt K/V is never read - unless it drafts the first token beside the block (STRATA_DF_MTP1)
+        const bool mtp_prompt = use_mtp && (!use_df2 || df_mtp1_env() > 0);
 #else
         const bool mtp_prompt = use_mtp;
 #endif
@@ -12275,6 +12292,18 @@ int main(int argc, char** argv) {
 #else
         const bool df2_serve = false;
 #endif
+        // rdna3 fork STRATA_DF_MTP1=1 (opt-in): with DFlash2, the MTP layer drafts the FIRST token of a window whenever the block's own first
+        // draft is below STRATA_DF_MTP1_TH (default 0.7); the block's later drafts are then picked again to follow it (Dflash2Drafter::reselect).
+        // The MTP's first draft is right more often than the block's (LOG.md step 6).  In the other rounds the MTP layer's K/V of the committed
+        // cells is caught up by its prompt pass.  Drafts only: the verify window decides every token.
+        const bool df_mtp1 = df2_serve && use_mtp && df_mtp1_env() > 0;
+        const float df_mtp1_th = df_mtp1_threshold();
+        std::vector<int32_t> mtp1_d((size_t) std::max(16, S + 8), 0);
+        std::vector<float> mtp1_p((size_t) std::max(16, S + 8), 0.0f);
+        int64_t mtp1_runs = 0, mtp1_taken = 0, mtp1_skips = 0;
+        cudaEvent_t mtp1_ev = nullptr;   // STRATA_DF_MTP1_BEHIND: recorded once the K/V pass has taken the window's rows
+        const bool mtp1_behind = df_mtp1 && df_mtp1_behind() && ver.final_R_all() == ver.final_R(0) && cudaEventCreate(&mtp1_ev) == cudaSuccess;
+        if (df_mtp1) mtp.set_max_drafts(1);
         // cost-aware window (STRATA_SPEC_COST=1: the MTP's A/B arm); always with DFlash2, whose block of 7 drafts needs the width chosen
         const bool spec_cost = df2_serve || [] { const char* v = std::getenv("STRATA_SPEC_COST"); return v != nullptr && v[0] == '1'; }();
         strata::spec::DraftPolicy::ChainState chain_st;
@@ -16851,7 +16880,7 @@ int main(int argc, char** argv) {
                     break;
                 }
                 // a merged window: the drafter's rows of the prompt tokens in it, as the prompt windows give them
-                if (merged && use_mtp && !df2_serve && !mtp.prefill(ver.final_R_all(), window.data() + 1, T - 1, p, err)) {
+                if (merged && use_mtp && (!df2_serve || df_mtp1) && !mtp.prefill(ver.final_R_all(), window.data() + 1, T - 1, p, err)) {
                     if (adapt_thr.joinable()) adapt_thr.join();
                     std::printf("ERR %s\n", err.c_str());
                     return 1;
@@ -16894,6 +16923,27 @@ int main(int argc, char** argv) {
                         int32_t dd[DF::kDrafts];
                         float pp[DF::kDrafts];
                         drafted = df2.draft(dv.tap_dev(), a + 1, p, outv[(size_t) a], dd, pp, err);
+                        if (drafted && df_mtp1) {
+                            if (pp[0] < df_mtp1_th || merged) {   // the MTP's first draft (a merged window: as the MTP mode does it)
+                                int n1 = 0;
+                                drafted = mtp.draft(T, outv.data(), p, a, mtp1_d.data(), err, mtp1_p.data(), 0.0f, &n1);
+                                if (drafted && n1 >= 1) {
+                                    ++mtp1_runs;
+                                    if (mtp1_d[0] != dd[0]) {
+                                        drafted = df2.reselect(mtp1_d[0], dd, pp, err);
+                                        ++mtp1_taken;
+                                    }
+                                    pp[0] = mtp1_p[0];
+                                }
+                            } else if (mtp1_behind) {   // the MTP layer's K/V of the committed cells, so its next draft sees them
+                                drafted = mtp.prefill_behind(ver.final_R_all(), outv.data(), a + 1, p, mtp1_ev, err);
+                                if (drafted && mtp.behind()) cudaStreamWaitEvent(ver.stream(), mtp1_ev, 0);   // the next window overwrites the rows
+                                ++mtp1_skips;
+                            } else {
+                                drafted = mtp.prefill(ver.final_R_all(), outv.data(), a + 1, p, err);
+                                ++mtp1_skips;
+                            }
+                        }
                         if (drafted) {
                             for (size_t i = 0; i < drafts.size() && i < (size_t) DF::kDrafts; ++i) { drafts[i] = dd[i]; dprob[i] = pp[i]; }
                             dn_next = std::min<int>(DF::kDrafts, (int) drafts.size());
@@ -16904,8 +16954,13 @@ int main(int argc, char** argv) {
                         }
                     } else {
                         drafted = df2.context(dv.tap_dev(), a + 1, p, err);
+                        // the reply's last cells too (the next turn may continue from them); nothing of the MTP layer is left running
+                        if (drafted && df_mtp1) drafted = mtp.prefill(ver.final_R_all(), outv.data(), a + 1, p, err);
                     }
                     if (drafted) df2_mark(p, a + 1);
+                    if (df_mtp1 && std::getenv("STRATA_DF_MTP1_LOG") != nullptr && !draft_now)
+                        std::fprintf(stderr, "strata serve: df_mtp1: the MTP drafted first in %lld rounds (token taken %lld), skipped %lld\n", (long long) mtp1_runs,
+                                     (long long) mtp1_taken, (long long) mtp1_skips);
                 } else
 #endif
                 drafted = !draft_now ||
@@ -17001,6 +17056,10 @@ int main(int argc, char** argv) {
             // (review 2, P3, 2026-11-11: joining this after DONE measured no gain - 30K / 60K prompts, 8-token answers, IQ3 / Q4
             // 2-GPU, wall -0.3 .. +1.2% median of 8 - so it stays here)
             late_apply(true);
+            if (mtp1_behind && !mtp.settle(err)) {   // a cancelled reply can leave the MTP layer's last K/V pass running
+                std::printf("ERR %s\n", err.c_str());
+                return 1;
+            }
             const double decode_ms = std::chrono::duration<double, std::milli>(Clock::now() - d0).count();
             // the last commit (set_commit_async): the session is complete before anything reads or copies it
             if (!dv.wait_commit(err)) {
@@ -18316,6 +18375,9 @@ int main(int argc, char** argv) {
                 }
             }).detach();
         }
+        int64_t hyb_rounds = 0, hyb_differ = 0, hyb_taken = 0, hyb_skipped = 0;   // STRATA_DF_MTP1's counts
+        double hyb_skip_ms = 0.0;
+        cudaEvent_t hyb_ev = nullptr;
         // the next round's drafts after a commit: the MTP chain, or the DFlash2 block from the committed rows' taps
         auto draft_next = [&](int T_, int a_) -> bool {
 #if defined(STRATA_HAVE_DFLASH2)
@@ -18326,6 +18388,49 @@ int main(int argc, char** argv) {
                 float pp[strata::core::Dflash2Drafter::kDrafts];
                 if (!df2.draft(ver.tap_dev(), a_ + 1, p, outv[(size_t) a_], dd, pp, err)) return false;
                 for (size_t i = 0; i < drafts.size() && i < (size_t) strata::core::Dflash2Drafter::kDrafts; ++i) { drafts[i] = dd[i]; dprob[i] = pp[i]; }
+                // rdna3 fork STRATA_DF_MTP1 (see the serve loop): the MTP layer's first draft when the block is unsure of its own
+                if (df_mtp1_env() > 0 && use_mtp) {
+                    static std::vector<int32_t> md(64, 0);
+                    static std::vector<float> mpv(64, 0.0f);
+                    static bool once = false;
+                    if (!once) { once = true; mtp.set_max_drafts(1); }
+                    const bool count_only = df_mtp1_env() == 2;
+                    if (!count_only && dprob[0] >= df_mtp1_threshold()) {
+                        const Clock::time_point tu = Clock::now();
+                        if (df_mtp1_behind()) {
+                            if (hyb_ev == nullptr && cudaEventCreate(&hyb_ev) != cudaSuccess) { err = "df_mtp1: event"; return false; }
+                            if (!mtp.prefill_behind(ver.final_R_all(), outv.data(), a_ + 1, p, hyb_ev, err)) return false;
+                            if (mtp.behind()) cudaStreamWaitEvent(ver.stream(), hyb_ev, 0);   // the next window overwrites the rows
+                        } else if (!mtp.prefill(ver.final_R_all(), outv.data(), a_ + 1, p, err)) return false;
+                        hyb_skip_ms += std::chrono::duration<double, std::milli>(Clock::now() - tu).count();
+                        ++hyb_skipped;
+                    } else {
+                        if (!mtp.draft(T_, outv.data(), p, a_, md.data(), err, mpv.data(), 0.0f)) return false;
+                        ++hyb_rounds;
+                        int32_t rd[strata::core::Dflash2Drafter::kDrafts];
+                        float rp[strata::core::Dflash2Drafter::kDrafts];
+                        for (int i = 0; i < strata::core::Dflash2Drafter::kDrafts; ++i) { rd[i] = dd[i]; rp[i] = pp[i]; }
+                        const bool differ = md[0] != dd[0];
+                        if (differ) {
+                            ++hyb_differ;
+                            if (!df2.reselect(md[0], rd, rp, err)) return false;
+                        }
+                        static std::FILE* tr2 = [] { const char* f = std::getenv("STRATA_DF_MTP1_TRACE"); return f ? std::fopen(f, "w") : nullptr; }();
+                        if (tr2 != nullptr) {   // "anchor-cell anchor-token mtp-token mtp-prob  5 x (df2 token, probability)  [R 4 x (re-picked token, probability)]"
+                            std::fprintf(tr2, "%lld %d %d %.4f", (long long) (p + a_ + 1), (int) outv[(size_t) a_], (int) md[0], mpv[0]);
+                            for (int i = 0; i < 5; ++i) std::fprintf(tr2, " %d %.4f", (int) dd[i], pp[i]);
+                            if (differ) { std::fprintf(tr2, " R"); for (int i = 1; i < 5; ++i) std::fprintf(tr2, " %d %.4f", (int) rd[i], rp[i]); }
+                            std::fprintf(tr2, "\n");
+                        }
+                        if (!count_only) {
+                            if (differ) {
+                                ++hyb_taken;
+                                for (size_t i = 0; i < drafts.size() && i < (size_t) strata::core::Dflash2Drafter::kDrafts; ++i) { drafts[i] = rd[i]; dprob[i] = rp[i]; }
+                            }
+                            dprob[0] = mpv[0];
+                        }
+                    }
+                }
                 if (spec_cost) {   // the cost-aware window over the block's probabilities (the MTP's chain rule, all drafts known at once)
                     chain_st = {};
                     for (int i = 0; i < strata::core::Dflash2Drafter::kDrafts && i + 1 < S_mtp; ++i)
@@ -18663,6 +18768,10 @@ int main(int argc, char** argv) {
         if (use_df2 && df2.rounds > 0)
             std::printf("%-24s %.3f ms/round drafting (%lld rounds, GPU %.3f), %.0f MiB of VRAM\n", "dflash2", df2.ms_draft / (double) df2.rounds,
                         (long long) df2.rounds, df2.ms_gpu / (double) df2.rounds, (double) df2.vram_bytes() / 1048576.0);
+        if (hyb_rounds + hyb_skipped > 0)
+            std::printf("%-24s the MTP drafted first in %lld rounds (differed %lld, taken %lld; %.3f ms each), skipped %lld (%.3f ms each)\n", "df_mtp1",
+                        (long long) hyb_rounds, (long long) hyb_differ, (long long) hyb_taken, mtp.rounds > 0 ? mtp.ms_draft / (double) mtp.rounds : 0.0,
+                        (long long) hyb_skipped, hyb_skipped > 0 ? hyb_skip_ms / (double) hyb_skipped : 0.0);
         else
 #endif
         if (use_mtp && rounds > 0)

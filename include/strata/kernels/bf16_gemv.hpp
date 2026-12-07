@@ -68,6 +68,9 @@ void bf16_gemv_fp32_mmvf_multi(const float* x, int64_t ldx, const uint16_t* w, f
 bool bf16_gemv_fp32_mmvf_multi_pair(const float* x, int64_t ldx, const uint16_t* w, float* y, int64_t ldy, int64_t n_in,
                                     int64_t n_out, int n_tok, const uint16_t* w_aux, float* y_aux, int64_t ldy_aux,
                                     int64_t n_aux, void* stream);
+/// rdna3 fork: true where bf16_gemv_fp32_mmvf_multi_aux(x, ldx, ..., n_in, ..., n_tok, aux) launches its multi kernel at
+/// 256 threads a block (native_q8_0_pair_route's router rows reproduce that kernel exactly)
+bool bf16_mmvf_multi_aux_block256(const float* x, int64_t ldx, int64_t n_in, int n_tok);
 bool bf16_gemv_fp32_mmvf_multi_aux(const float* x, int64_t ldx, const uint16_t* w, float* y, int64_t ldy,
                                    int64_t n_in, int64_t n_out, int n_tok, const uint16_t* w_aux, float* y_aux,
                                    int64_t ldy_aux, void* stream);

@@ -1625,6 +1625,7 @@ bool MtpDrafter::prefill(const float* R_rows, const int32_t* next_tokens, int64_
     return strata::metal_engine::mtp_prefill(next_tokens, n, cell0, err);
 #endif
     const OnDevice on_device(device_);
+    if (behind_ && !settle(err)) return false;
     const Clock::time_point t0 = Clock::now();
     const int64_t HCN = g_->hc * g_->n_embd;
     // cells the window can never reach again need no K/V
@@ -1723,6 +1724,54 @@ bool MtpDrafter::prefill(const float* R_rows, const int32_t* next_tokens, int64_
     return true;
 }
 
+bool MtpDrafter::settle(std::string& err) {
+    if (!behind_) return true;
+    behind_ = false;
+#if !defined(STRATA_GPU_METAL)
+    const OnDevice on_device(device_);
+    if (cudaStreamSynchronize(cs_) != cudaSuccess) {
+        err = std::string("mtp prefill (behind): ") + cudaGetErrorString(cudaGetLastError());
+        return false;
+    }
+#endif
+    return true;
+}
+
+bool MtpDrafter::prefill_behind(const float* R_rows, const int32_t* next_tokens, int n, int64_t cell0, cudaEvent_t rows_taken, std::string& err) {
+#if defined(STRATA_GPU_METAL)
+    (void) rows_taken;
+    return prefill(R_rows, next_tokens, n, cell0, err);
+#else
+    if (n < 1 || n > max_t_ || rows_taken == nullptr) return prefill(R_rows, next_tokens, n, cell0, err);
+    const OnDevice on_device(device_);
+    if (behind_ && !settle(err)) return false;   // the staging below is read by the pass when it runs
+    const Clock::time_point t0 = Clock::now();
+    const int64_t HCN = g_->hc * g_->n_embd;
+    const int64_t first_needed = (window_ > 0 && prompt_len_ > 0) ? prompt_len_ - window_ - 64 : 0;
+    if (cell0 + n <= first_needed) return true;
+    if (!capture_prefill(n, err)) return false;
+    for (int t = 0; t < n; ++t) {
+        const int64_t cell = cell0 + t;
+        h_tok_[t] = next_tokens[t];
+        h_step_[t * 4 + 0] = (int32_t) cell;
+        h_step_[t * 4 + 1] = (int32_t) (cell + 1);
+        h_step_[t * 4 + 2] = (int32_t) ((cell + 1) / 4);
+        h_step_[t * 4 + 3] = (int32_t) (cell + 1);
+        for (int64_t h = 0; h < g_->n_head; ++h) h_pos_[t * g_->n_head + h] = (int32_t) cell;
+    }
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (cudaMemcpyAsync(Rin_, R_rows, (size_t) n * HCN * sizeof(float), cudaMemcpyDeviceToDevice, cs_) != cudaSuccess ||
+        cudaEventRecord(rows_taken, cs_) != cudaSuccess || cudaGraphLaunch(prefill_exec_[n], cs_) != cudaSuccess) {
+        err = std::string("mtp prefill (behind): ") + cudaGetErrorString(cudaGetLastError());
+        return false;
+    }
+    (void) cudaStreamQuery(cs_);
+    behind_ = true;
+    ms_prefill += ms_since(t0);
+    return true;
+#endif
+}
+
 // STRATA_DRAFT_TIMING=1: where a draft round's time goes, from cudaEvent pairs around each graph launch (GPU time of the round
 // graph and of each step, and the idle gap the host's decision leaves between two steps) and the host's own wall time.
 namespace {
@@ -1775,6 +1824,7 @@ bool MtpDrafter::draft(int T, const int32_t* tokens, int64_t p, int a, int32_t* 
     const OnDevice on_device(device_);
     if (T < 1 || T > max_t_ || a < 0 || a >= T) { err = "mtp: draft arguments out of range"; return false; }
     if (chain_live_) { err = "mtp: a pipelined chain is still in flight"; return false; }
+    if (behind_ && !settle(err)) return false;
     // #783 PR-i (stuchapin909): the round runs for the cells up to the accepted row a (T = a + 1): the K/V of the rejected
     // rows is not caught up - no later read reaches a cell past the one being drafted and the next round writes it first
     if (!mtp_catchup_all()) T = a + 1;
@@ -1993,6 +2043,7 @@ bool MtpDrafter::chain_launch(int T, const int32_t* tokens, int64_t p, int a, co
                               int n_out, int n_early, std::string& err) {
     const OnDevice on_device(device_);
     if (chain_live_) { err = "mtp: a chain is already in flight"; return false; }
+    if (behind_ && !settle(err)) return false;
     if (!force_on_ || ev_chain_ == nullptr) { err = "mtp: chains need prepare_chain"; return false; }
     if (T < 1 || T > max_t_ || a < 0 || a >= T || n_out < 1 || n_out > max_t_ - 1 || n_force < 0 || n_force > n_out ||
         n_force > 16) {
@@ -2081,6 +2132,7 @@ bool MtpDrafter::draft_first(int T, const float* R_row, int32_t token, int64_t c
     }
 #endif
     const OnDevice on_device(device_);
+    if (behind_ && !settle(err)) return false;
     // row 0 is the real pair; rows 1.. repeat it and only write cells the next round overwrites
     const int64_t HCN = g_->hc * g_->n_embd;
     for (int t = 0; t < T; ++t)

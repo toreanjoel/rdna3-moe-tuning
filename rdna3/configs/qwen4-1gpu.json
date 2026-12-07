@@ -73,7 +73,14 @@
   "STRATA_NORM_ROPE": "1",
   "STRATA_ROUTE_PLAN": "1",
   "STRATA_RDNA_KQ_V": "1",
-  "STRATA_DF_PLE": "1"
+  "STRATA_DF_PLE": "1",
+  "STRATA_GDN_FUSE": "1",
+  "STRATA_ROUTER_THRESH": "1",
+  "STRATA_ROUTE_SHPAIR": "1",
+  "STRATA_SH_SWQ": "1",
+  "STRATA_SH_DOWN_DEFER": "1",
+  "STRATA_ROUTE_RR": "1",
+  "STRATA_DF_MTP1": "1"
  },
  "sampling": {
   "temperature": 1.0,

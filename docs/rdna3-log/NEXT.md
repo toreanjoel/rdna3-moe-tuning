@@ -8,8 +8,8 @@ the correctness checks, [TABLE.md](TABLE.md) and `img/` for every result.
 |---|---|---|---|
 | Qwen3.8-Flash-Next IQ3_S (unchanged, byte-identical to before the port) | 138 / 124 | 158 / 152 | 1,904 / 3,594 |
 | Qwen4-35B-A3B UD-IQ4_XS, llama.cpp v1.1.1 + MTP | 97 / 90 | 113 / 99 | 2,703 / 2,307 |
-| **Qwen4-35B-A3B UD-IQ4_XS, this engine** (DFlash2 drafts, [DFLASH.md](DFLASH.md)), 2026-12-06 | **206 / 201** | **266 / 236** | 3,992 / 5,009 |
-| the same at temperature 1, top-p 0.95, top-k 20 (the server's default since 2026-12-06) | 194 / 194 | 258 / 242 | |
+| **Qwen4-35B-A3B UD-IQ4_XS, this engine** (DFlash2 drafts, [DFLASH.md](DFLASH.md)), 2026-12-06, step 6 (mean of five 5-repeat runs) | **224 / 224** | **292 / 264** | 3,959 / 5,036 |
+| the same at temperature 1, top-p 0.95, top-k 20 (the server's default since 2026-12-06) | 213 / 217 | 278 / 264 | |
 | Qwen4-35B-A3B UD-IQ4_XS, this engine with MTP drafts (until 2026-12-05) | 190 / 184 | 211 / 202 | 3,998 / 5,153 |
 | Qwen4-35B-A3B UD-Q5_K_M, llama.cpp v1.1.1 + MTP (`--n-cpu-moe 8`) | 66 / 63 | 71 / 67 | 1,632 / 1,546 |
 | **Qwen4-35B-A3B UD-Q5_K_M, this engine** (8,320 of 10,240 experts in VRAM, [Q5_K_M.md](Q5_K_M.md)) | **155 / 144** | **167 / 162** | 3,604 / 4,877 |
@@ -17,7 +17,102 @@ the correctness checks, [TABLE.md](TABLE.md) and `img/` for every result.
 Short prompts on IQ4_XS: code ~300-330 tok/s, prose ~220-225 (CLI quick test, DFlash2). Several chats at once (`--batch`,
 MTP drafts) reach ~245 tok/s in total.
 
-## Where we stopped, 2026-12-06 (pick up here)
+## Where we stopped, 2026-12-06 night (steps 5 and 6 in use - pick up here)
+
+**State: steps 5 and 6 are running.** Nothing is committed until the owner says so; until then HEAD is `3eb7bef8` and
+the working tree holds both steps (`git status`). Their switches are on in `rdna3/configs/qwen4-1gpu.json`
+(step 5's six, and `STRATA_DF_MTP1` for step 6), and the installed `engine/strata-qwen4-35b` is built from this tree.
+The server runs it at the daily tune (2,300 / 1,400 MHz, -50 mV, 294 W). To go back to before step 6 only: start with
+`XENV="STRATA_DF_MTP1=0"`. To go back to before step 5: copy `~/work/rdna3/bench/strata-qwen4-35b.pre-step5` over the
+binary and `~/work/rdna3/bench/step5-20261206/qwen4-1gpu.json.before` over the config.
+
+**Step 6 (LOG.md):** when DFlash2's first draft comes with probability below 0.7, the MTP layer drafts that token and
+DFlash2 picks the rest of its block again to follow it. Server decode +2.5% on average over five same-session pairs
+(33 of 40 cells faster); prompts 0.9% slower at 4K, equal at 32K.
+
+**Checked:** with `STRATA_DF_MTP1=0` the same tokens as before on both `q4quick` prompts (hash `34e4c977`); with it on
+the text differs after the first changed window (hash `548c750b`: drafts change the windows, the windows change the
+rounding). The Flash-Next identity check is byte-identical to `lut.tsv` (`bench/fn-identity/s6.tsv`). Paired 5-repeat
+server runs, greedy and temperature 1, are in `results.jsonl`; charts regenerated (`plot.py`, `step5.py`, `step6.py`).
+
+| tok/s | before step 5 | step 5 | step 6 |
+|---|---|---|---|
+| CLI greedy, code / prose (step 6 writes different text) | 306.9 / 182.5 | 327.4 / 194.6 | 318.2 / 221.4 |
+| server greedy, English 4K / 32K | 206 / 201 | 222 / 217 | 224 / 224 |
+| server greedy, code 4K / 32K | 266 / 236 | 287 / 257 | 292 / 264 |
+| server temperature 1, English 4K / 32K | 194 / 194 | 209 / 208 | 213 / 217 |
+| server temperature 1, code 4K / 32K | 258 / 242 | 273 / 257 | 278 / 264 |
+
+The step 5 and step 6 columns are the means of the five same-session pairs of step 6 (a single 5-repeat run moves by
+about 3%; step 5's own first record read 216 / 222, 279 / 262, 211 / 207, 284 / 246).
+
+Step 5's switches, all bitwise: `STRATA_GDN_FUSE`, `STRATA_ROUTER_THRESH`, `STRATA_ROUTE_SHPAIR`, `STRATA_SH_SWQ`,
+`STRATA_SH_DOWN_DEFER`, `STRATA_ROUTE_RR` (LOG.md step 5 has each one's numbers).
+
+**The "chain" idea is dead.** Barrier-free dependent launches (kernels waiting on a flag instead of the AQL barrier)
+were built and hung the engine: spin-waiting between kernels with many blocks deadlocks on this card. LOG.md step 5
+has the test table. The patch and the test are in `~/work/rdna3/bench/step6-chain/`. Do not retry it without a way to
+keep a waiting kernel's blocks from taking room before the kernel it waits for has placed all of its own.
+
+**The owner's perf tune crashed the machine once** (3,200 MHz / -100 mV / 294 W; "data fabric sync flood", the card
+dropped off PCIe). Before that it measured +7-19% in the server. Numbers in LOG.md step 5.
+
+**Where 500 tok/s stands:** the best case (CLI, code, greedy) is 327. A round is ~13.5 ms; the graph's per-node cost
+(~3 us x ~560 nodes) is about 1.7 ms of it and the chain was the one idea that attacked it directly. What is left
+is ~1-3% each, plus the perf tune if it can be made stable. Work on a second stream does hide in that per-node time:
+the MTP layer's K/V pass of step 6 costs almost nothing when it runs behind the next window.
+
+**Next, in order:**
+
+1. Profile the current build kernel by kernel (`rdna3/q4ktime.sh 6`): done after step 5 (659 kernels and 11.1 ms of
+   GPU time a round at width 6; the K-quant GEMVs 1.8 ms, the hyper-connection read 1.7 ms, the experts' gate/up 1.5 ms,
+   their down 1.1 ms, the drafter 1.65 ms).
+2. The hyper-connection read (`rdna_gr_fused_tail`): 1.65 ms a round at 21.5 us a call in the last profile, against
+   ~4.4 us of data. The biggest single item left.
+3. The experts' SwiGLU in their gate/up launch, the way `STRATA_SH_SWQ` did it for the shared expert (+1.2% there):
+   the last block of an expert group does the group's SwiGLU. The shared expert's deferred down then needs another
+   host launch (the experts' down).
+4. The RTX 3090 leads below.
+5. Commit only when the owner says so.
+6. **Upstream Strata 0.2.28 was measured on this card (LOG.md, last section): 144.6 / 124.8 tok/s against 327.7 /
+   194.8 here. Do not rebase onto it for speed.** What is worth taking from it, one at a time and measured:
+   the hyper-connection switches `GR_Q32_G` / `GR_Q8_PFS` (they touch the same read as item 2), `SMALL_UNR`,
+   `DFLASH_WMMA`. The source and build are in `~/work/rdna3/bench/upstream/Strata-0.2.28/` (`build-hip-q4lite/strata`).
+7. **English on the server, MTP against DFlash2: answered in step 6.** DFlash2 still wins or ties everywhere
+   (MTP alone: greedy English 212 / 204, code 238 / 226). What MTP has is the better FIRST draft; step 6 uses that.
+8. **More from the drafters.** Tried and dropped in step 6: drafts picked with the sampler's own random draw at
+   temperature 1 (no gain for DFlash2 or the MTP layer, with one shared uniform or with per-token noise). Not tried:
+   the step 6 threshold by prompt type (offline, code liked 0.5 and English 0.7-0.9); a 4-bit DFlash2 drafter.
+9. **A different base engine.** The owner asked about Radiance (`codeberg.org/StillDeadcode/radiance`), an AMD-first
+   engine that serves Qwen4-35B-A3B with DFlash2 and MTP. Its docs give 215 tok/s on one R9700 with MTP drafts and no
+   RX 7900 XTX figure; its gfx110x kernels are a port of its Strix Halo ones. Nothing was measured here. A fair answer
+   needs the same test as item 6: build it for gfx1100, one container that fits 24 GB (a 20-40 GB download: ask the
+   owner first), `rdna3/xbench.py --url` against its port.
+
+**Before committing:**
+- Never add `.config/` or `.rocprofv3/`.
+- `docs/rdna3-log/results.jsonl` holds 64 uncommitted rows: 16 for the perf-tune server runs, 16 for step 5, 32 for
+  step 6's two recorded pairs. Keep them; they are real measurements.
+
+**A/B tool:** `BASE="<env>" ~/work/rdna3/bench/step5-20261206/ab.sh TAG "<env B>" 3` runs alternating q4quick pairs
+and prints tok/s, drafter ms and the output hash. Current base:
+`STRATA_GDN_FUSE=1 STRATA_ROUTER_THRESH=1 STRATA_ROUTE_SHPAIR=1 STRATA_SH_SWQ=1 STRATA_SH_DOWN_DEFER=1 STRATA_ROUTE_RR=1`
+(now also in the config, so an empty `BASE` gives the same).
+
+**Leads from the RTX 3090 recipe** (github.com/bonellisystems/Qwen4-35B-A3B-1x-RTX3090, CUDA Strata v0.2.27 + PRs,
+282 prose / 343 code greedy on short prompts, 380 W):
+- Their `STRATA_Q8_INPLACE=1` repacks dense Q8_0 matrices into aligned qs / d planes (same values) and gained +21-25
+  tok/s there. Our main-model Q8_0 GEMVs take ~1.1 ms a round in 34-byte blocks. A planar copy could be bitwise if
+  the dot order is kept. Most promising.
+- A Q4_0 DFlash2 drafter: ours is Q8 (514 MiB) and its GEMMs take ~0.85 ms a round. This changes acceptance, not
+  output.
+- Their `--draft-conf 0.35 --spec 8`: our earlier 0.3 test at temperature 1 gave prose +5.7%, code -1.6%. Worth one
+  retest on the new kernels.
+- Their selector-codebook Q4 ("q4sel") does not transfer: our `select_kernel` is ~16 us a round.
+- Their `bench/eval_qwen4.py` (41-item server-level code / tool / JSON / long-context check) could serve as an
+  end-to-end quality check here.
+
+## Where we stopped, 2026-12-06 (earlier)
 
 **State: clean.** Everything is committed and pushed (`dea86d98` on `main`). No code is half-written.
 

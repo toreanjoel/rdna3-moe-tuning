@@ -430,6 +430,12 @@ bool fuse_rows_on() {
 }
 
 // 143-amdk: STRATA_FUSE_CONVAB=1 - the GDN conv and the a/b projections in one launch.  Opt-in: measured -0.3% on gfx1201 (the a/b dot chain is the longer one).
+// rdna3-moe-tuning STRATA_GDN_FUSE=1: the conv + gates (143-amdk's launch) as the recurrence kernel's prologue (bitwise)
+bool gdn_fuse_on() {
+    static const bool on = [] { const char* v = std::getenv("STRATA_GDN_FUSE"); return v != nullptr && std::atoi(v) != 0; }();
+    return on;
+}
+
 bool fuse_convab_on() {
 #if defined(STRATA_USE_HIP)
     static const bool on = [] { const char* v = std::getenv("STRATA_FUSE_CONVAB"); return v != nullptr && std::atoi(v) != 0; }();
@@ -1633,6 +1639,8 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                     df_side_[1]);
                     }
                     const bool fuse_ab = fuse_convab_on() && !br && !batch_rec_ && !prof_on_ && !sidem;   // the side mixer computes the gates on its branch
+                    // STRATA_GDN_FUSE: that launch moves into the recurrence's (a whole window from row 0, verify only)
+                    const bool gdn_fused = fuse_ab && gdn_fuse_on() && tb == 0 && !self_commit;
                     // STRATA_RDNA_PAIR: q/k/v and z (the same input) in one launch when they share an RDNA format and mm()
                     // would take native_mmvq for both (bitwise the two calls)
                     auto il_path = [&](const WeightRef* w, int n_out) {
@@ -1664,12 +1672,13 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                         }
                     } else
                     // a one-token window keeps its token: it advances the conv history and the state itself (commit)
-                    if (fuse_ab)   // 143-amdk: the conv and the a/b projections in one launch
+                    if (fuse_ab) {   // 143-amdk: the conv and the a/b projections in one launch
+                        if (!gdn_fused)
                         gdn_conv_ab_multi(conv, qkv, (const float*) wc->data, hb, (int) C, (int) (2 * HK), EPS, n, tb, self_commit,
                                           xm, (const uint16_t*) wa->data, (const uint16_t*) wb->data, (const float*) wdt->data,
                                           (const float*) wsa->data, gate + (size_t) tb * HV, beta + (size_t) tb * HV, (int) N,
                                           (int) HV, cs);
-                    else
+                    } else
                     gdn_conv_l2_multi(conv, qkv, (const float*) wc->data, hb, (int) C, (int) (2 * HK), EPS, n, cs, tb,
                                       self_commit);
                     stamp(l, 3, grp);
@@ -1724,6 +1733,13 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                                                 (int) HK, (int) HV, t - first, keep_rows ? one_ : nullptr, cs, 0);
                         }
                     } else
+                    if (gdn_fused)
+                        strata::kernels::gdn_conv_step_fused(state, conv, qkv, (const float*) wc->data, hb, (int) C, EPS, xm,
+                                                             (const uint16_t*) wa->data, (const uint16_t*) wb->data,
+                                                             (const float*) wdt->data, (const float*) wsa->data, gate, beta,
+                                                             (int) N, z_, (const float*) wnm->data, EPS, y_, (int) HK, (int) HV,
+                                                             te, cs, g_qfuse() ? (void*) xq_ : nullptr);
+                    else
                     gdn_step_norm_multi(state, hb, (int) C, gate, beta, z_, (const float*) wnm->data, EPS, y_, (int) HK,
                                         (int) HV, te, self_commit ? one_ : nullptr, cs, tb, g_qfuse() ? (void*) xq_ : nullptr);
                     stamp(l, 6, grp);
@@ -2170,6 +2186,9 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
         const WeightRef* w_sgi = (lfuse_on(n) || cfuse_on(n)) && g_lfuse_gate() ? v.get("ffn_gate_inp_shexp.weight") : nullptr;
         bool sg_ready = false;
         bool plan_fused = false;   // rdna3 fork STRATA_ROUTE_PLAN: the resident plan was built with the top-k
+        // rdna3 fork STRATA_ROUTE_SHPAIR=1: the top-k + plan go into the shared expert's gate/up launch (pair_route below)
+        strata::kernels::PairRoute pair_route;
+        bool pair_route_on = false;
         // STRATA_ROUTE_PUBLISH=1: the top-10 and the doorbell publish in one launch (the path doorbell_publish_res takes)
         static const bool g_rpub = [] { const char* v = std::getenv("STRATA_ROUTE_PUBLISH"); return v != nullptr && v[0] == '1'; }();
         const bool rpub_base = g_rpub && dec_batch && n > 1 && n <= 8 && w_router != nullptr && native_router_enabled() &&
@@ -2227,19 +2246,55 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             // STRATA_LFUSE (every expert resident: Qwen4-35B-A3B): the shared expert's gate row rides in the window's router
             // GEMV (the aux row of the same multi-row kernel), its sigmoid + scale move into the combine - as the 512 x 10
             // branch above does; the top-k is moe_route_window's
-            if (w_sgi != nullptr && layer_native_bf16() && n <= 8 &&
+            // rdna3 fork STRATA_ROUTE_PLAN=1: the top-k and the all-resident plan in one launch (bitwise the two)
+            static const bool g_route_plan = [] { const char* v = std::getenv("STRATA_ROUTE_PLAN"); return v != nullptr && v[0] == '1'; }();
+            strata::kernels::RoutePlanArgs pa;
+            pa.n_entries = n * (int) K; pa.res = hits_.d_res != nullptr ? hits_.d_res + l * g.n_expert : nullptr;
+            pa.cache_base = hits_.cache_base; pa.slot_off = slot_off_d_; pa.blob = (long long) hits_.blob;
+            pa.plan = plan_ + (size_t) grp * (size_t) (plan_i32_ + 16); pa.capx = (long long) max_t_ * K; pa.plan_err = m_plan_err_;
+            const bool plan_ok = g_route_plan && ar_on() && !device_plan_ && pa.res != nullptr;
+            const bool router_multi = w_sgi != nullptr && layer_native_bf16() && n <= 8;
+            // rdna3 fork STRATA_ROUTE_SHPAIR=1: nothing reads the ids before the shared expert here (one GPU, every
+            // expert resident, the shared expert on this stream), so its gate/up pair launch runs the top-k and plan
+            // in its first blocks (native_q8_0_pair_route: the same ids, weights and plan) - one launch fewer
+            static const bool g_shpair = [] { const char* v = std::getenv("STRATA_ROUTE_SHPAIR"); return v != nullptr && v[0] == '1'; }();
+            bool pr_ok = false;
+            const WeightRef *wsg0 = nullptr, *wsu0 = nullptr;
+            if (router_multi && plan_ok && g_shpair && !tp_ && !sh_fork && !rs_on_ && lfuse_on(n) && g_lfuse_pair()) {
+                wsg0 = v.get("ffn_gate_shexp.weight"); wsu0 = v.get("ffn_up_shexp.weight");
+                if (wsg0 != nullptr && wsu0 != nullptr && wsg0->native_data != nullptr && wsu0->native_data != nullptr &&
+                    wsg0->native_type == wsu0->native_type) {
+                    pair_route.logits = logits_ + tb * NE; pair_route.n_tokens = n; pair_route.n_expert = (int) NE;
+                    pair_route.k = (int) K; pair_route.ids = ids_ + tb * K; pair_route.weights = w_ + tb * K; pair_route.pa = pa;
+                    pr_ok = strata::kernels::native_q8_0_pair_route_ok(wsg0->native_type, wsg0->native_data, wsu0->native_data,
+                                                                       (int) N, (int) g.n_ff, n, pair_route);
+                }
+            }
+            // rdna3 fork STRATA_ROUTE_RR=1: and the router GEMV (with the shared expert's gate row) in that launch too
+            static const bool g_route_rr = [] { const char* v = std::getenv("STRATA_ROUTE_RR"); return v != nullptr && v[0] == '1'; }();
+            bool rr_on = false;
+            if (pr_ok && g_route_rr && strata::kernels::bf16_mmvf_multi_aux_block256(mixed_ + tb * N, N, N, n)) {
+                pair_route.rr.on = true; pair_route.rr.x = mixed_ + tb * N; pair_route.rr.ldx = N; pair_route.rr.n_in = (int) N;
+                pair_route.rr.w = (const uint16_t*) w_router->data; pair_route.rr.w_aux = (const uint16_t*) w_sgi->data;
+                pair_route.rr.y_aux = sh_g_ + tb;
+                rr_on = NE == (int64_t) pair_route.n_expert &&
+                        strata::kernels::native_q8_0_pair_route_ok(wsg0->native_type, wsg0->native_data, wsu0->native_data,
+                                                                   (int) N, (int) g.n_ff, n, pair_route);
+                if (!rr_on) pair_route.rr = strata::kernels::PairRoute::Rows{};
+            }
+            if (rr_on) {
+                sg_ready = true;
+                pair_route_on = true;
+                plan_fused = true;
+            } else
+            if (router_multi &&
                 bf16_gemv_fp32_mmvf_multi_aux(mixed_ + tb * N, N, (const uint16_t*) w_router->data, logits_ + tb * NE, NE, N,
                                               NE, n, (const uint16_t*) w_sgi->data, sh_g_ + tb, 1, cs)) {
                 sg_ready = true;
-                // rdna3 fork STRATA_ROUTE_PLAN=1: the top-k and the all-resident plan in one launch (bitwise the two)
-                static const bool g_route_plan = [] { const char* v = std::getenv("STRATA_ROUTE_PLAN"); return v != nullptr && v[0] == '1'; }();
-                strata::kernels::RoutePlanArgs pa;
-                pa.n_entries = n * (int) K; pa.res = hits_.d_res != nullptr ? hits_.d_res + l * g.n_expert : nullptr;
-                pa.cache_base = hits_.cache_base; pa.slot_off = slot_off_d_; pa.blob = (long long) hits_.blob;
-                pa.plan = plan_ + (size_t) grp * (size_t) (plan_i32_ + 16); pa.capx = (long long) max_t_ * K; pa.plan_err = m_plan_err_;
-                plan_fused = g_route_plan && ar_on() && !device_plan_ && pa.res != nullptr &&
-                             strata::kernels::router_topk_resident_plan(logits_ + tb * NE, n, (int) NE, (int) K, ids_ + tb * K,
-                                                                        w_ + tb * K, pa, cs);
+                pair_route_on = pr_ok;
+                plan_fused = pair_route_on ||
+                             (plan_ok && strata::kernels::router_topk_resident_plan(logits_ + tb * NE, n, (int) NE, (int) K,
+                                                                                     ids_ + tb * K, w_ + tb * K, pa, cs));
                 if (!plan_fused) router_top10(logits_ + tb * NE, n, (int) NE, (int) K, ids_ + tb * K, w_ + tb * K, cs);
             } else
 #endif
@@ -2324,6 +2379,10 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
             if (!native_of(wsg, v.name("ffn_gate_shexp.weight"), err) || !native_of(wsu, v.name("ffn_up_shexp.weight"), err) ||
                 !native_of(wsd, v.name("ffn_down_shexp.weight"), err))
                 return false;
+            // rdna3 fork STRATA_SH_DOWN_DEFER=1 (one GPU, every expert resident, one group, this stream): the shared expert's
+            // down GEMV goes into the experts' SwiGLU launch (post's grouped() flushes it if that launch did not take it)
+            static const bool g_sh_defer = [] { const char* v = std::getenv("STRATA_SH_DOWN_DEFER"); return v != nullptr && v[0] == '1'; }();
+            const bool sh_defer = g_sh_defer && !tp_ && !sh_fork && G == 1 && ar_on() && strata::kernels::cpu::expert_layout().native;
             NativeSharedWeights nsw;
             nsw.gate_type = wsg->native_type; nsw.gate_data = wsg->native_data;
             nsw.up_type = wsu->native_type; nsw.up_data = wsu->native_data;
@@ -2342,7 +2401,8 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 shared_expert_multi(n, xm, sh_bf16_ + tb * N, nsw, (const uint16_t*) wgi->data, sh_gate_ + (size_t) tb * g.n_ff,
                                     sh_up_ + (size_t) tb * g.n_ff, sh_g_ + tb, shared_ + tb * N, N, tp_ && tp_shexp_split() ? g.n_ff / 2 : g.n_ff, sh_stream,
                                     qdedup ? (const void*) (nat_xq_ + (size_t) tb * (N / 32) * 36) : nullptr,
-                                    (sg_ready ? 1 : 0) | (lfuse_on(n) && g_lfuse_pair() ? 2 : 0));
+                                    (sg_ready ? 1 : 0) | (lfuse_on(n) && g_lfuse_pair() ? 2 : 0) | (sh_defer ? 4 : 0),
+                                    pair_route_on ? &pair_route : nullptr);
                 sg_gated_[grp] = sg_ready;
             } catch (const std::exception& e) {
                 err = std::string("verify shared expert: ") + e.what();
@@ -2401,6 +2461,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
                 if (f.had_d) { L.had_block = f.had_block; L.d_signs = had_sh_; }   // APR: h is rotated in there
                 native_expert_grouped(L, gp, gs, gn, p_dst, p_tok, cap, cap,
                                       nat_xq_ + (size_t) tb * (N / 32) * 36, hit_scratch_, dst_buf, cs, gy);
+                strata::kernels::native_mmvq_deferred_flush(cs);   // (STRATA_SH_DOWN_DEFER: a no-op once taken)
             } else {
                 moe_grouped_s2(gp, gs, gn, p_dst, p_tok, cap, cap, hit_xq_ + (size_t) tb * (N / 32) * 34,
                                hit_xs_ + (size_t) tb * (N / 32), hit_scratch_, dst_buf, cs);

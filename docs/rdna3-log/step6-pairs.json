@@ -1,0 +1,134 @@
+{
+ "model": "Qwen4-35B-A3B IQ4_XS",
+ "date": "2026-12-06",
+ "commit": "3eb7bef8 + working tree",
+ "pairs": 5,
+ "test": "rdna3/xbench.py against the server, 256 output tokens, median of 5 repeats a run, then the mean of 5 runs; each step 6 run is followed by a step 5 run in the same session",
+ "note": "daily tune (2,300 / 1,400 MHz, -50 mV, 294 W cap); three pairs unrecorded (STRATA_DF_MTP1 by hand), two in results.jsonl",
+ "cells": [
+  {
+   "cell": "English 4K",
+   "greedy_step5": [
+    220.8,
+    220.5,
+    221.1,
+    218.7,
+    227.1
+   ],
+   "greedy_step6": [
+    222.7,
+    229.1,
+    221.9,
+    224.4,
+    222.7
+   ],
+   "temp1_step5": [
+    201.8,
+    216.7,
+    212.6,
+    204.8,
+    206.8
+   ],
+   "temp1_step6": [
+    219.6,
+    212.7,
+    214.7,
+    209.3,
+    207.4
+   ]
+  },
+  {
+   "cell": "English 32K",
+   "greedy_step5": [
+    221.4,
+    219.1,
+    216.8,
+    211.1,
+    216.6
+   ],
+   "greedy_step6": [
+    225.8,
+    229.4,
+    220.7,
+    218.0,
+    224.5
+   ],
+   "temp1_step5": [
+    205.5,
+    211.8,
+    204.9,
+    210.0,
+    208.1
+   ],
+   "temp1_step6": [
+    206.5,
+    214.7,
+    228.6,
+    217.7,
+    216.5
+   ]
+  },
+  {
+   "cell": "code 4K",
+   "greedy_step5": [
+    274.8,
+    300.8,
+    271.0,
+    285.8,
+    301.9
+   ],
+   "greedy_step6": [
+    279.2,
+    296.9,
+    289.9,
+    301.8,
+    293.2
+   ],
+   "temp1_step5": [
+    271.4,
+    277.1,
+    290.5,
+    265.7,
+    261.9
+   ],
+   "temp1_step6": [
+    274.1,
+    281.0,
+    267.6,
+    282.2,
+    287.2
+   ]
+  },
+  {
+   "cell": "code 32K",
+   "greedy_step5": [
+    248.6,
+    260.3,
+    257.2,
+    259.0,
+    260.6
+   ],
+   "greedy_step6": [
+    275.3,
+    257.1,
+    260.8,
+    260.4,
+    267.3
+   ],
+   "temp1_step5": [
+    262.1,
+    256.9,
+    254.0,
+    253.0,
+    256.4
+   ],
+   "temp1_step6": [
+    242.2,
+    268.1,
+    269.9,
+    267.9,
+    269.3
+   ]
+  }
+ ]
+}

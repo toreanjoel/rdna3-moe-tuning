@@ -18,11 +18,11 @@
    "this engine, DFlash2 drafts (before the expert kernel fixes)"
   ],
   [
-   "DF_PLE (greedy)",
+   "step 6 (greedy)",
    "this engine, DFlash2 drafts (now, greedy)"
   ],
   [
-   "DF_PLE (temp 1)",
+   "step 6 (temp 1)",
    "this engine, DFlash2 drafts (now, temperature 1)"
   ]
  ],

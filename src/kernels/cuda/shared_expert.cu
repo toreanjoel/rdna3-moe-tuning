@@ -214,7 +214,7 @@ bool fused_swiglu_q81_enabled() {
 
 void shared_expert_multi(int n_tok, const float* x, const uint16_t* x_bf16, const NativeSharedWeights& nw,
                          const uint16_t* gate_inp_bf16, float* gate, float* up, float* g, float* out, int64_t n_embd,
-                         int64_t n_ff, void* stream, const void* x_q8_1_ready, int lfuse) {
+                         int64_t n_ff, void* stream, const void* x_q8_1_ready, int lfuse, const PairRoute* route) {
     const bool gate_deferred = (lfuse & 1) != 0, pair = (lfuse & 2) != 0;
     if (n_tok < 1 || n_tok > 8 || !nw.q8_1 || !nw.gate_data || !nw.up_data || !nw.down_data || !stream)
         throw std::invalid_argument("shared_expert_multi: needs 1..8 tokens, native weights, scratch and a stream");
@@ -228,7 +228,14 @@ void shared_expert_multi(int n_tok, const float* x, const uint16_t* x_bf16, cons
     // S26 STRATA_LFUSE (gate_deferred): gate and up in one launch where the pair applies (bitwise the two calls)
     // STRATA_RDNA_PAIR: gate and up in one RDNA GEMV launch when they share a format the RDNA kernels take (bitwise)
     // rdna3-moe-tuning STRATA_RDNA_MIX: gate and up in one launch when their formats differ (most layers of the IQ3_S pack)
-    const bool rpair = (nw.gate_type == nw.up_type &&
+    // rdna3 STRATA_ROUTE_SHPAIR: the caller checked native_q8_0_pair_route_ok and left the top-k + plan to this launch
+    // STRATA_SH_SWQ=1: and the SwiGLU + q8_1 below in the same launch (the fused path's bytes)
+    static const bool sh_swq = [] { const char* v = std::getenv("STRATA_SH_SWQ"); return v != nullptr && v[0] == '1'; }();
+    const bool swq = route != nullptr && sh_swq && fused_swiglu_q81_enabled() && n_ff % 32 == 0 && n_ff / 32 <= 1024;
+    if (route != nullptr && !native_q8_0_pair_route(nw.gate_type, nw.gate_data, nw.up_data, x_q8_1, gate, up, (int) n_embd,
+                                                    (int) n_ff, n_tok, *route, stream, swq ? nw.q8_1 : nullptr))
+        throw std::runtime_error("shared_expert_multi: the routed gate/up pair did not launch");
+    const bool rpair = route != nullptr || (nw.gate_type == nw.up_type &&
         rdna_mmvq_pair(nw.gate_type, nw.gate_data, nw.up_data, x_q8_1, gate, up, (int) n_embd, (int) n_ff, (int) n_ff, n_tok, stream)) ||
         (nw.gate_type != nw.up_type &&
          rdna_mmvq_mix(nw.gate_type, nw.gate_data, gate, (int) n_ff, nw.up_type, nw.up_data, up, (int) n_ff, x_q8_1, (int) n_embd, n_tok, stream));
@@ -238,12 +245,18 @@ void shared_expert_multi(int n_tok, const float* x, const uint16_t* x_bf16, cons
         native_mmvq(nw.up_type, nw.up_data, x_q8_1, up, (int) n_embd, (int) n_ff, n_tok, stream);
     }
     const int n = (int) (n_ff * n_tok);
-    if (fused_swiglu_q81_enabled()) {
+    if (swq) {
+        // (made in the gate/up launch)
+    } else if (fused_swiglu_q81_enabled()) {
         native_swiglu_quantize_q8_1(gate, up, nw.q8_1, (int) n_ff, n_tok, stream);
     } else {
         native_swiglu_kernel<<<(unsigned) ((n + THREADS - 1) / THREADS), THREADS, 0, cs>>>(gate, up, gate, n);
         native_quantize_q8_1(gate, nw.q8_1, (int) n_ff, n_tok, stream);
     }
+    // lfuse bit 2 (rdna3 fork STRATA_SH_DOWN_DEFER, the caller's): the down GEMV held for the experts' SwiGLU launch -
+    // only with the gate deferred too (else the sigmoid scale below would read `out` before the GEMV wrote it)
+    if (!((lfuse & 4) && gate_deferred && nw.down_type == 8 &&
+          native_q8_0_mmvq_defer(nw.down_data, nw.q8_1, out, (int) n_ff, (int) n_embd, n_tok, stream)))
     native_mmvq(nw.down_type, nw.down_data, nw.q8_1, out, (int) n_ff, (int) n_embd, n_tok, stream);
     if (gate_deferred) {   // the caller computed g (raw) with the router and scales `out` in the combine
         const cudaError_t e = cudaGetLastError();

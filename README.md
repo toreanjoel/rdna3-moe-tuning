@@ -7,8 +7,8 @@ come from system RAM.
 
 | tok/s, one RX 7900 XTX, greedy | file size vs 24 GB VRAM | decode English 4K / 32K | decode code 4K / 32K | prompt reading, English 4K / 32K |
 |---|---|---|---|---|
-| **Qwen4-35B-A3B UD-IQ4_XS**, this engine | 20.5 GB, fits | **206 / 201** | **266 / 236** | **3,992 / 5,009** |
-| the same at temperature 1 (top-p 0.95, top-k 20) | | 194 / 194 | 258 / 242 | |
+| **Qwen4-35B-A3B UD-IQ4_XS**, this engine | 20.5 GB, fits | **224 / 224** | **292 / 264** | **3,959 / 5,036** |
+| the same at temperature 1 (top-p 0.95, top-k 20) | | 213 / 217 | 278 / 264 | |
 | **Qwen4-35B-A3B UD-Q5_K_M**, this engine | 27 GB, 81% of experts in VRAM | **155 / 144** | **167 / 162** | **3,604 / 4,877** |
 | **Qwen3.8-Flash-Next IQ3_S** (125B), this engine | 82 GB, 3-4x the VRAM | **138 / 124** | **158 / 152** | 1,904 / 3,594 |
 | *For comparison, llama.cpp v1.1.1 + MTP (same files, same card):* | | | | |
@@ -16,12 +16,13 @@ come from system RAM.
 | Qwen4-35B-A3B UD-Q5_K_M (`--n-cpu-moe 8`) | | 66 / 63 | 71 / 67 | 1,632 / 1,546 |
 
 Measured at the daily tune below (Qwen4 IQ4_XS 2026-12-06, the others 2026-12-05), the median of 5 runs (llama.cpp: 3
-on Q5_K_M), 256 output tokens, **greedy (temperature 0) unless a row says otherwise**
-([how](docs/rdna3-log/NEXT.md#test-a-change)). Greedy is the best case for drafting. At temperature 1 with the model
-card's top-p 0.95 / top-k 20, Qwen4 IQ4_XS is 4-6% slower on English and about the same on code. The drafting stays
+on Q5_K_M; Qwen4 IQ4_XS: the mean of five such runs), 256 output tokens, **greedy (temperature 0) unless a row says
+otherwise** ([how](docs/rdna3-log/NEXT.md#test-a-change)). Greedy is the best case for drafting. At temperature 1 with the model
+card's top-p 0.95 / top-k 20, Qwen4 IQ4_XS is 3-5% slower on English; code is 5% slower at 4K and the same at 32K. The drafting stays
 exact when sampling: a draft is kept only when the model's own sampled token at that position equals it. Qwen4 IQ4_XS drafts with
 [DFlash2](docs/rdna3-log/DFLASH.md), a 5-layer drafter that guesses 7 tokens at once. It made code +13-21% and English
-+3-5% over the MTP head, with prompts ~4% slower. Short prompts: code ~300-330 tok/s, prose ~220-225.
++3-5% over the MTP head, with prompts ~4% slower. Since 2026-12-06 the MTP head drafts the first token of a window
+whenever DFlash2 is unsure of it (+2.5% decode, [LOG.md step 6](docs/rdna3-log/LOG.md)). Short prompts: code ~300-330 tok/s, prose ~220-225.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/rdna3-log/img/qwen4-q5km-dark.png">

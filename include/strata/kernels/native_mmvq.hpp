@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
+#include "strata/kernels/router_top10.hpp"
 
 namespace strata::kernels {
 
@@ -170,6 +172,41 @@ void native_mmvq(int ggml_type, const void* weights, const void* x_q8_1, float* 
 /// bitwise the two calls. Returns false (nothing launched) where that is not the case (Q8_0, 2-8 columns only).
 bool native_mmvq_pair(int ggml_type, const void* w1, const void* w2, const void* x_q8_1, float* y1, float* y2,
                       int n_in, int n_out, int ncols, void* stream);
+/// rdna3 fork STRATA_ROUTE_SHPAIR=1: native_mmvq_pair (Q8_0) with the window's router top-k and all-resident plan in
+/// its first blocks - router_topk_resident_plan's ids, weights and plan, bitwise - so the top-k costs no launch of its
+/// own and runs beside the GEMV. native_q8_0_pair_route_ok says (without launching) whether the call would launch.
+struct PairRoute {
+    const float* logits = nullptr;
+    int n_tokens = 0, n_expert = 0, k = 0;
+    int* ids = nullptr;
+    float* weights = nullptr;
+    RoutePlanArgs pa;
+    // STRATA_ROUTE_RR: the router GEMV itself too (bf16_gemv_fp32_mmvf_multi_aux(x, ldx, w, logits, n_expert, n_in,
+    // n_expert, n_tokens, w_aux, y_aux, 1) where bf16_mmvf_multi_aux_block256 holds), in the launch's first blocks
+    struct Rows {
+        bool on = false;
+        const float* x = nullptr;
+        int64_t ldx = 0;
+        int n_in = 0;
+        const uint16_t* w = nullptr;
+        const uint16_t* w_aux = nullptr;
+        float* y_aux = nullptr;
+    } rr;
+};
+bool native_q8_0_pair_route_ok(int ggml_type, const void* w1, const void* w2, int n_in, int n_out, int ncols,
+                               const PairRoute& r);
+/// rdna3 fork STRATA_SH_DOWN_DEFER: native_q8_0_mmvq(weights, x, y, ...) held back (true) where it would launch the wave
+/// kernel; native_swiglu_entries_with_deferred launches the experts' SwiGLU + q8_1 (swiglu_q8_1_entries_kernel's
+/// bytes, sw_blocks blocks of 256) with the held GEMV's rows in the same launch (false: nothing held, nothing launched);
+/// native_mmvq_deferred_flush launches a GEMV still held, on its own (the caller's guarantee before its output is read).
+bool native_q8_0_mmvq_defer(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols, void* stream);
+bool native_swiglu_entries_with_deferred(const float* gate, const float* up, const int32_t* grp_start,
+                                         const int32_t* n_groups, int n_ff, void* hq, unsigned sw_blocks, void* stream);
+void native_mmvq_deferred_flush(void* stream);
+/// sw_q8_1 (STRATA_SH_SWQ): also native_swiglu_quantize_q8_1(y1, y2 -> sw_q8_1, n_out, ncols) in the same launch (false,
+/// nothing launched, where n_out is not a multiple of 32 or past 32768).
+bool native_q8_0_pair_route(int ggml_type, const void* w1, const void* w2, const void* x_q8_1, float* y1, float* y2,
+                            int n_in, int n_out, int ncols, const PairRoute& r, void* stream, void* sw_q8_1 = nullptr);
 
 // Fork F4 (Eddoursul): 2..4 columns also INTERLEAVED, so one 16-byte load reads a position of every column: CP = 2 (2
 // columns) or 4 (3-4), zero-padded; nb = n_in / 32 blocks; int32 bm[nb][8][CP] (block-major), int32 pm[8][nb][CP]

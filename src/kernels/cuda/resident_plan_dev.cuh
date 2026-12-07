@@ -15,12 +15,12 @@ static_assert(kResidentPlanMax < 32768, "resident_plan: the packed entry count m
 __device__ inline void resident_plan_dev(const int32_t* __restrict__ ids, int n, int k, const int32_t* __restrict__ res,
                                      int n_expert, const uint8_t* cache_base, const unsigned long long* slot_off,
                                      long long blob, int32_t* __restrict__ pl, long long capx, uint32_t* skip,
-                                     uint32_t ring, volatile uint32_t* plan_err, bool partial) {
+                                     uint32_t ring, volatile uint32_t* plan_err, bool partial, int tid_in = -1) {
     __shared__ int32_t s_ids[kResidentPlanMax];
     __shared__ int32_t s_excl[kResidentPlanMax];
     __shared__ int32_t s_wsum[4];
     __shared__ int s_bad;
-    const int tid = threadIdx.x;
+    const int tid = tid_in >= 0 ? tid_in : (int) threadIdx.x;   // tid_in: the caller's linear thread (a 2D block)
     // rdna3 fork: callable from a block wider than kResidentPlanMax (router_topk_plan_kernel): threads past it only take
     // part in the barriers (every store below is guarded by act), so a 128-thread block runs exactly the original code
     const bool act = tid < kResidentPlanMax;

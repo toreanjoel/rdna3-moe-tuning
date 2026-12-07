@@ -90,6 +90,13 @@ public:
     /// for the drafter's stream (the caller orders on it: `stream()`).
     bool prefill(const float* R_rows, const int32_t* next_tokens, int64_t n, int64_t cell0, std::string& err,
                  bool sync = true);
+    /// rdna3 fork (STRATA_DF_MTP1): prefill() of one group (n <= max_t rows) that does not wait.  The rows are copied on stream()
+    /// and `rows_taken` is recorded right after that copy: the caller lets the stream that will overwrite `R_rows` wait for it.
+    /// The K/V pass runs behind; the next draft() / prefill() / prefill_behind() waits for it before it stages its own inputs.
+    bool prefill_behind(const float* R_rows, const int32_t* next_tokens, int n, int64_t cell0, cudaEvent_t rows_taken, std::string& err);
+    /// Waits for a prefill_behind() still running (a no-op otherwise).
+    bool settle(std::string& err);
+    bool behind() const { return behind_; }
     /// --pipeline-windows: capture the prefill graphs and size its input records for windows of up to max_t rows now,
     /// so a later prefill(sync = false) of a window neither captures nor allocates (both wait for the device).
     bool prepare_prefill(std::string& err);
@@ -254,6 +261,7 @@ private:
     int64_t n_vocab_ = 0;
     uint64_t vram_ = 0;
     cudaStream_t cs_ = nullptr;
+    bool behind_ = false;         ///< a prefill_behind() pass may still be running on cs_
     cudaGraphExec_t prefill_exec_[9] = {};
     cudaGraphExec_t prefill_dev_exec_[9] = {};
     PinnedRing pf_ring_;          ///< #1996: the records above go up from a pinned slot, not from the pageable vector they are built in
