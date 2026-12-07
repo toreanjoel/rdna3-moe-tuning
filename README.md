@@ -25,6 +25,14 @@ exact when sampling: a draft is kept only when the model's own sampled token at 
 +3-5% over the MTP head, with prompts ~4% slower. Since 2026-12-06 the MTP head drafts the first token of a window
 whenever DFlash2 is unsure of it (+2.5% decode, [LOG.md step 6](docs/rdna3-log/LOG.md)). Short prompts: code ~300-330 tok/s, prose ~220-225.
 
+The `perf` GPU tune (`./strata-rdna3.sh qwen4 perf`: 3,000 MHz at the same 294 W cap) adds about 9% on top, in every
+cell of five interleaved pairs ([LOG.md](docs/rdna3-log/LOG.md), 2026-12-07). The daily tune stays the default.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/rdna3-log/img/perf-pairs-dark.png">
+  <img src="docs/rdna3-log/img/perf-pairs-light.png" alt="Qwen4-35B-A3B IQ4_XS server decode on one RX 7900 XTX: the daily tune against the perf tune at 3,000 MHz, greedy and temperature 1">
+</picture>
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/rdna3-log/img/qwen4-q5km-dark.png">
   <img src="docs/rdna3-log/img/qwen4-q5km-light.png" alt="Qwen4-35B-A3B Q5_K_M on one RX 7900 XTX: llama.cpp against this engine">
