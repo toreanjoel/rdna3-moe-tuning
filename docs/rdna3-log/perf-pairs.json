@@ -1,0 +1,38 @@
+{
+ "model": "Qwen4-35B-A3B IQ4_XS",
+ "date": "2026-12-07",
+ "commit": "bb31cccd",
+ "pairs": 5,
+ "test": "rdna3/xbench.py against the server, 256 output tokens, median of 5 repeats a run, then the mean of 5 runs; each perf run is followed by a daily-tune run",
+ "note": "both at the 294 W cap and -50 mV; two pairs unrecorded, three in results.jsonl",
+ "cells": [
+  {
+   "cell": "English 4K",
+   "greedy_daily": 225.0,
+   "greedy_perf": 248.7,
+   "temp1_daily": 216.0,
+   "temp1_perf": 233.4
+  },
+  {
+   "cell": "English 32K",
+   "greedy_daily": 224.3,
+   "greedy_perf": 244.8,
+   "temp1_daily": 218.3,
+   "temp1_perf": 239.2
+  },
+  {
+   "cell": "code 4K",
+   "greedy_daily": 293.0,
+   "greedy_perf": 322.8,
+   "temp1_daily": 286.8,
+   "temp1_perf": 304.1
+  },
+  {
+   "cell": "code 32K",
+   "greedy_daily": 267.7,
+   "greedy_perf": 294.5,
+   "temp1_daily": 253.6,
+   "temp1_perf": 276.2
+  }
+ ]
+}

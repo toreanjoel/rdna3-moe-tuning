@@ -714,3 +714,31 @@ draft (0.55 right, against 0.74 for the first).
 Left in the code, both off by default: `--draft-conf` now also works on the server, and the trace option above.
 Flash-Next identity: byte-identical (`bench/fn-identity/s7.tsv`). Logs: `~/work/rdna3/bench/step6/` (`win.out`,
 `win2.out`), `~/work/rdna3/bench/q4draft/`.
+
+## Qwen4: the perf GPU tune at 3,000 MHz, 2026-12-07
+
+The launcher's `perf` mode (`./strata-rdna3.sh qwen4 perf`: 3,000 / 1,400 MHz, -50 mV, the same 294 W cap) against the
+daily tune (2,300 MHz). Server decode is **+9.1% on average**, faster in 40 of 40 paired cells. The daily tune stays the
+default; `perf` is the owner's choice.
+
+| server tok/s, mean of 5 pairs (5 repeats each) | daily tune | perf tune | change |
+|---|---|---|---|
+| greedy, English 4K / 32K | 225.0 / 224.3 | **248.7 / 244.8** | +10.6% / +9.1% |
+| greedy, code 4K / 32K | 293.0 / 267.7 | **322.8 / 294.5** | +10.1% / +10.0% |
+| temperature 1, English 4K / 32K | 216.0 / 218.3 | **233.4 / 239.2** | +8.0% / +9.6% |
+| temperature 1, code 4K / 32K | 286.8 / 253.6 | **304.1 / 276.2** | +6.0% / +8.9% |
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/perf-pairs-dark.png">
+  <img src="img/perf-pairs-light.png" alt="Qwen4-35B-A3B IQ4_XS server decode, daily tune against the perf tune at 3,000 MHz, greedy and temperature 1, four prompt cells, mean of five pairs">
+</picture>
+
+- Five interleaved pairs: each perf run is followed by a daily-tune run. Standard error of the 40 paired changes: 0.51.
+  Two pairs were run with `--no-record`; three are in `results.jsonl` (`perf tune 3,000 MHz (greedy)` / `(temp 1)` and
+  their `daily tune, paired with perf 3,000 MHz` partners).
+- Prompt speed, three recorded pairs: 4K 3,801-4,115 -> 4,147-4,420 tok/s, 32K 4,920-5,070 -> 5,258-5,417 (about +7%).
+- Stability: five perf runs of about 8 minutes each, every request returned its three codes, no amdgpu error in the
+  kernel log. This is a short test. The earlier crash was at 3,200 MHz / -100 mV; this setting keeps -50 mV.
+- The launcher notes coil whine at this clock. The CLI was not measured at this tune.
+
+Logs: `~/work/rdna3/bench/step6/` (`perf.out`, `precord.out`, `prec-*.log`).

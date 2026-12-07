@@ -9,6 +9,7 @@ come from system RAM.
 |---|---|---|---|---|
 | **Qwen4-35B-A3B UD-IQ4_XS**, this engine | 20.5 GB, fits | **224 / 224** | **292 / 264** | **3,959 / 5,036** |
 | the same at temperature 1 (top-p 0.95, top-k 20) | | 213 / 217 | 278 / 264 | |
+| the same with the `perf` GPU tune (3,000 MHz, same 294 W cap), greedy | | 249 / 245 | 323 / 294 | 4,147 / 5,258 |
 | **Qwen4-35B-A3B UD-Q5_K_M**, this engine | 27 GB, 81% of experts in VRAM | **155 / 144** | **167 / 162** | **3,604 / 4,877** |
 | **Qwen3.8-Flash-Next IQ3_S** (125B), this engine | 82 GB, 3-4x the VRAM | **138 / 124** | **158 / 152** | 1,904 / 3,594 |
 | *For comparison, llama.cpp v1.1.1 + MTP (same files, same card):* | | | | |
