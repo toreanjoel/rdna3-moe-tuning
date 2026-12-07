@@ -694,3 +694,23 @@ The sampler's draw was checked while testing the coupled drafts: 346 of 358 samp
 `Philox(seed, position)` predicts from the row's own top probabilities (the rest fall past the top six).
 
 Logs and traces: `~/work/rdna3/bench/step6/` (`pairs.out`, `record.out`, `sim.py`, the per-round traces).
+
+## Qwen4: five ideas measured, none adopted, 2026-12-07
+
+Nothing changed in what runs. The numbers are the step 6 ones. Each idea below was measured and dropped.
+
+| idea | how it was measured | result |
+|---|---|---|
+| the MTP layer drafts the second token too | traces of both drafters on the six 4K prompts (`STRATA_DF_MTP1=2 STRATA_DF_MTP1_DEPTH=2`) | given a right first token, its second draft is right less often than DFlash2's: English 0.46 against 0.58, code 0.58 against 0.84 (greedy). Every rule simulated costs 0 to 5% |
+| a wider window cut by the chain's confidence (`--spec 7 --draft-cap 7 --draft-conf 0.25`) | CLI, six prompts, greedy; then the server, five interleaved 5-repeat pairs, greedy and temperature 1, not recorded | CLI: code 286 -> 306, English 213 -> 212. Server: +0.1% on average, 19 of 36 cells faster. The same rule at window 6: -0.3% (2 pairs) |
+| the planar Q8_0 copy the engine already has (`STRATA_Q8_PACKED=1`) | CLI, 2 pairs, and a kernel trace | same tokens; code 317.6 -> 316.3, prose 220.7 -> 220.7; +510 MiB of VRAM. Its kernel takes 19.5 us a call, this fork's two-row kernel 12.4 us |
+| one 4-byte load in place of two 2-byte loads in the Q8_0 kernels | a build experiment, CLI, 3 pairs | same tokens; code 317.8 -> 318.4, prose 221.1 -> 221.3: inside the noise |
+| a 4-bit DFlash2 drafter | the drafter's weights rounded to 4 bits, read by the 8-bit kernels, six prompts, greedy | tokens a round 2.47 -> 2.36 English, 3.64 -> 3.50 code (-4%); a 4-bit kernel could return at most about 3% |
+
+Where a round ends with step 6 on (the same traces): on a wrong draft in 49-57% of rounds, on a window cut short in
+16-41%, on a full window of 6 in 36% of greedy code rounds and 7% of English ones. English loses most at the second
+draft (0.55 right, against 0.74 for the first).
+
+Left in the code, both off by default: `--draft-conf` now also works on the server, and the trace option above.
+Flash-Next identity: byte-identical (`bench/fn-identity/s7.tsv`). Logs: `~/work/rdna3/bench/step6/` (`win.out`,
+`win2.out`), `~/work/rdna3/bench/q4draft/`.

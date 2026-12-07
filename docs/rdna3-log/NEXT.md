@@ -82,6 +82,9 @@ the MTP layer's K/V pass of step 6 costs almost nothing when it runs behind the 
    (MTP alone: greedy English 212 / 204, code 238 / 226). What MTP has is the better FIRST draft; step 6 uses that.
 8. **More from the drafters.** Tried and dropped in step 6: drafts picked with the sampler's own random draw at
    temperature 1 (no gain for DFlash2 or the MTP layer, with one shared uniform or with per-token noise). Not tried:
+   Also dropped (2026-12-07, traces only): the MTP layer drafting the SECOND token too. Given a right first token its
+   second draft is right less often than DFlash2's (English 0.46 against 0.58, code 0.58 against 0.84, greedy), and
+   every rule tried costs 0 to 5% (`STRATA_DF_MTP1=2 STRATA_DF_MTP1_DEPTH=2` logs both). Not tried:
    the step 6 threshold by prompt type (offline, code liked 0.5 and English 0.7-0.9); a 4-bit DFlash2 drafter.
 9. **A different base engine.** The owner asked about Radiance (`codeberg.org/StillDeadcode/radiance`), an AMD-first
    engine that serves Qwen4-35B-A3B with DFlash2 and MTP. Its docs give 215 tok/s on one R9700 with MTP drafts and no
@@ -102,12 +105,22 @@ and prints tok/s, drafter ms and the output hash. Current base:
 **Leads from the RTX 3090 recipe** (github.com/bonellisystems/Qwen4-35B-A3B-1x-RTX3090, CUDA Strata v0.2.27 + PRs,
 282 prose / 343 code greedy on short prompts, 380 W):
 - Their `STRATA_Q8_INPLACE=1` repacks dense Q8_0 matrices into aligned qs / d planes (same values) and gained +21-25
-  tok/s there. Our main-model Q8_0 GEMVs take ~1.1 ms a round in 34-byte blocks. A planar copy could be bitwise if
-  the dot order is kept. Most promising.
-- A Q4_0 DFlash2 drafter: ours is Q8 (514 MiB) and its GEMMs take ~0.85 ms a round. This changes acceptance, not
-  output.
-- Their `--draft-conf 0.35 --spec 8`: our earlier 0.3 test at temperature 1 gave prose +5.7%, code -1.6%. Worth one
-  retest on the new kernels.
+  tok/s there. **Measured here 2026-12-07: no gain on this card.** The engine's own planar copy (`STRATA_Q8_PACKED=1`,
+  50 matrices, +510 MiB) gives the same tokens and 317.6 -> 316.3 code / 220.7 -> 220.7 prose (2 CLI pairs): its
+  kernel takes 19.5 us a call where this fork's two-row kernel takes 12.4 us. Reading the 34-byte blocks with one
+  4-byte load in place of two 2-byte loads (a build experiment, same tokens): 317.8 -> 318.4 code, 221.1 -> 221.3
+  prose (3 pairs), inside the noise. The Q8_0 kernels read ~510 MiB in ~1.6 ms a round; the loads are not what
+  limits them.
+- A Q4_0 DFlash2 drafter: ours is Q8 (514 MiB) and its GEMMs take ~0.85 ms a round. **Measured 2026-12-07: not worth
+  building.** The drafter's matrices rounded to 4 bits per 32-value block and stored again as Q8_0 (so the 8-bit
+  kernels read them: `~/work/rdna3/bench/q4draft/sim4.py`), six prompts, greedy, CLI: tokens a round 2.47 -> 2.36
+  English, 3.64 -> 3.50 code (-4%). A 4-bit kernel could give back at most ~3% (half of 0.85 ms in a ~12.5 ms round).
+  5 and 6 bits: English 2.36 and 2.39.
+- Their `--draft-conf 0.35 --spec 8`: **retested 2026-12-07, no gain.** CLI, six prompts, greedy: `--spec 7
+  --draft-cap 7 --draft-conf 0.25` gave code 286 -> 306, English 213 -> 212. On the server (the rule was added to the
+  serve loop, off unless `--draft-conf` is passed) five interleaved 5-repeat pairs, greedy and temperature 1: +0.1% on
+  average, 19 of 36 cells faster. The same rule at window 6: -0.3% (2 pairs). The extra accepted tokens are paid for
+  by the extra rows (`~/work/rdna3/bench/step6/win.out`, `win2.out`).
 - Their selector-codebook Q4 ("q4sel") does not transfer: our `select_kernel` is ~16 us a round.
 - Their `bench/eval_qwen4.py` (41-item server-level code / tool / JSON / long-context check) could serve as an
   end-to-end quality check here.

@@ -16538,6 +16538,10 @@ int main(int argc, char** argv) {
                     T = std::clamp(chain_rows, 1, S_mtp);
                 } else if (use_mtp && spec_cumx > 0 && !first_window) {
                     T = std::clamp(cumx_rows, 1, S_mtp);
+                } else if (df2_serve && o.draft_conf > 0.0) {   // --draft-conf: the window ends where the chance that every draft so far holds falls below it
+                    T = 1;
+                    double chain = 1.0;
+                    while (T < S_mtp && (chain *= (double) dprob[(size_t) T - 1]) >= o.draft_conf) ++T;
                 } else if (use_mtp && req_spec_min_p > 0.0) {
                     T = 1;
                     double cum = 1.0;
@@ -18393,7 +18397,9 @@ int main(int argc, char** argv) {
                     static std::vector<int32_t> md(64, 0);
                     static std::vector<float> mpv(64, 0.0f);
                     static bool once = false;
-                    if (!once) { once = true; mtp.set_max_drafts(1); }
+                    // STRATA_DF_MTP1_DEPTH=2 (count-only runs): the MTP layer drafts two tokens and the trace gains " M token probability"
+                    static const int hyb_depth = [] { const char* e = std::getenv("STRATA_DF_MTP1_DEPTH"); return e != nullptr && df_mtp1_env() == 2 ? std::max(1, std::min(3, std::atoi(e))) : 1; }();
+                    if (!once) { once = true; mtp.set_max_drafts(hyb_depth); }
                     const bool count_only = df_mtp1_env() == 2;
                     if (!count_only && dprob[0] >= df_mtp1_threshold()) {
                         const Clock::time_point tu = Clock::now();
@@ -18420,6 +18426,7 @@ int main(int argc, char** argv) {
                             std::fprintf(tr2, "%lld %d %d %.4f", (long long) (p + a_ + 1), (int) outv[(size_t) a_], (int) md[0], mpv[0]);
                             for (int i = 0; i < 5; ++i) std::fprintf(tr2, " %d %.4f", (int) dd[i], pp[i]);
                             if (differ) { std::fprintf(tr2, " R"); for (int i = 1; i < 5; ++i) std::fprintf(tr2, " %d %.4f", (int) rd[i], rp[i]); }
+                            for (int i = 1; i < hyb_depth; ++i) std::fprintf(tr2, " M %d %.4f", (int) md[(size_t) i], mpv[(size_t) i]);
                             std::fprintf(tr2, "\n");
                         }
                         if (!count_only) {
