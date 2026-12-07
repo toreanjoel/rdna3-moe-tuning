@@ -24,7 +24,8 @@ SETUP=qwen4q5-1gpu ./strata-rdna3.sh serve     # Qwen4-35B-A3B Q5_K_M
 ```
 
 All serve `http://127.0.0.1:8080/v1`; only one model fits on the card at a time. Keep the server on `127.0.0.1`.
-The daily GPU tune (2,300 / 1,400 MHz, -50 mV, 294 W) is the default; `perf` mode is the owner's choice.
+The default GPU tune is core <= 2,300 MHz, 294 W cap, stock VRAM clock (1,250 MHz) and stock voltage. Do not add an
+undervolt or a VRAM overclock by default: the old -50 mV / 1,400 MHz tune failed on 2026-12-07 (LOG.md).
 
 ## Changing this project
 

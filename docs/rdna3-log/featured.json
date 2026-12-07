@@ -18,11 +18,11 @@
    "this engine, DFlash2 drafts (before the expert kernel fixes)"
   ],
   [
-   "step 6 (greedy)",
+   "safe tune, stock voltage (greedy)",
    "this engine, DFlash2 drafts (now, greedy)"
   ],
   [
-   "step 6 (temp 1)",
+   "safe tune, stock voltage (temp 1)",
    "this engine, DFlash2 drafts (now, temperature 1)"
   ]
  ],

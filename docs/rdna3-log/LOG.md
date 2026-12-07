@@ -756,3 +756,28 @@ The 3,000 MHz perf tune is **not stable**. Do not use it as a daily setting.
 
 The +9.1% of the section above is a real measurement, but its five 8-minute runs were too short to show this. The
 daily tune (2,300 MHz) stays the only setting to rely on.
+
+## The default GPU tune goes back to stock voltage and VRAM clock, 2026-12-07 night
+
+After the crash above the card also failed on the old daily tune. The default is now core <= 2,300 MHz and a 294 W
+cap, with nothing else changed from the card's stock settings.
+
+| what happened | result |
+|---|---|
+| restart (warm), old daily tune (2,300 / 1,400 MHz, -50 mV, 294 W) | the driver was still hung from the crash (`MES ring buffer is full`); the engine never loaded |
+| second restart, old daily tune | 26 s after the tune was applied, while the expert cache filled: `SMU: No response`, `ring sdma0 timeout`, `Ring sdma0 reset failed` |
+| cold boot, `TUNE=0` (stock: clock limit 2,945 MHz, VRAM 1,250 MHz, 0 mV, 327 W) | clean. Three 1,200-token code replies at 373 / 371 / 365 tok/s (one short prompt, greedy), no driver errors |
+| new default (2,300 / 1,250 MHz, 0 mV, 294 W) | clean. One recorded 5-repeat server run, below |
+
+| server tok/s, one 5-repeat run | English 4K / 32K | code 4K / 32K | prompt, English 4K / 32K |
+|---|---|---|---|
+| new default, greedy | 217.9 / 217.6 | 278.4 / 244.6 | 3,891 / 5,029 |
+| new default, temperature 1 | 202.5 / 202.7 | 264.0 / 229.0 | 4,004 / 4,938 |
+| old daily tune, greedy (mean of five runs, step 6) | 224.2 / 223.7 | 292.2 / 264.2 | 3,959 / 5,036 |
+
+About 3-8% slower than the old tune on this one run. Which of the two old settings failed (the -50 mV undervolt or
+the 1,400 MHz VRAM clock) was not isolated. `perf` is now the card's stock clock limit (2,945 MHz) at the 294 W cap
+and stock voltage; it has not been soaked. The old values are still available by hand (`MCLK=1400 VO=-50`).
+
+Launcher: `strata-rdna3.sh` (snapshot in `rdna3/launcher/`). Rows in `results.jsonl`: `safe tune, stock voltage
+(greedy)` / `(temp 1)`.

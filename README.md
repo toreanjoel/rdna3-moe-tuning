@@ -7,9 +7,9 @@ come from system RAM.
 
 | tok/s, one RX 7900 XTX, greedy | file size vs 24 GB VRAM | decode English 4K / 32K | decode code 4K / 32K | prompt reading, English 4K / 32K |
 |---|---|---|---|---|
-| **Qwen4-35B-A3B UD-IQ4_XS**, this engine | 20.5 GB, fits | **224 / 224** | **292 / 264** | **3,959 / 5,036** |
-| the same at temperature 1 (top-p 0.95, top-k 20) | | 213 / 217 | 278 / 264 | |
-| the same with the `perf` GPU tune (3,000 MHz, same 294 W cap), greedy; **not stable, see below** | | 249 / 245 | 323 / 294 | 4,147 / 5,258 |
+| **Qwen4-35B-A3B UD-IQ4_XS**, this engine, default tune since 2026-12-07 (stock voltage) | 20.5 GB, fits | **218 / 218** | **278 / 245** | **3,891 / 5,029** |
+| the same at temperature 1 (top-p 0.95, top-k 20) | | 203 / 203 | 264 / 229 | |
+| the same on the tune used until 2026-12-07 (VRAM 1,400 MHz, -50 mV), greedy | | 224 / 224 | 292 / 264 | 3,959 / 5,036 |
 | **Qwen4-35B-A3B UD-Q5_K_M**, this engine | 27 GB, 81% of experts in VRAM | **155 / 144** | **167 / 162** | **3,604 / 4,877** |
 | **Qwen3.8-Flash-Next IQ3_S** (125B), this engine | 82 GB, 3-4x the VRAM | **138 / 124** | **158 / 152** | 1,904 / 3,594 |
 | *For comparison, llama.cpp v1.1.1 + MTP (same files, same card):* | | | | |
@@ -25,9 +25,11 @@ exact when sampling: a draft is kept only when the model's own sampled token at 
 +3-5% over the MTP head, with prompts ~4% slower. Since 2026-12-06 the MTP head drafts the first token of a window
 whenever DFlash2 is unsure of it (+2.5% decode, [LOG.md step 6](docs/rdna3-log/LOG.md)). Short prompts: code ~300-330 tok/s, prose ~220-225.
 
-The `perf` GPU tune (`./strata-rdna3.sh qwen4 perf`: 3,000 MHz at the same 294 W cap) measured about 9% faster in
-every cell of five interleaved pairs, **but it is not stable**: the card dropped off the bus after 51 minutes of use
-on 2026-12-07 ([LOG.md](docs/rdna3-log/LOG.md)). Use the daily tune.
+**GPU tune.** The default is core <= 2,300 MHz and a 294 W cap (heat, coil whine), with the VRAM clock (1,250 MHz) and
+the voltage at the card's stock values. Until 2026-12-07 it also had VRAM 1,400 MHz and -50 mV, and a 3,000 MHz `perf`
+mode that measured about 9% faster (chart below). That perf mode dropped the card off the bus after 51 minutes, and the
+card then failed with the old default too, while stock settings ran clean ([LOG.md](docs/rdna3-log/LOG.md)). The
+default row above is one 5-repeat run; the other Qwen4 IQ4_XS rows and the llama.cpp rows were measured on the old tune.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/rdna3-log/img/perf-pairs-dark.png">
@@ -76,7 +78,7 @@ its header).
 
 | part | what |
 |---|---|
-| GPU | AMD Radeon RX 7900 XTX 24 GB (gfx1100); daily tune: core ≤2300 MHz, VRAM 1400 MHz, -50 mV, 294 W cap |
+| GPU | AMD Radeon RX 7900 XTX 24 GB (gfx1100); default tune: core ≤2300 MHz, VRAM 1250 MHz (stock), stock voltage, 294 W cap |
 | CPU | AMD Ryzen 9 7945HX (16 Zen 4 cores, AVX-512) |
 | RAM | 92 GB DDR5-5200, dual channel |
 | OS / stack | Ubuntu 24.04, ROCm 7.2.4 |

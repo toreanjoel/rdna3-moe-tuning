@@ -164,8 +164,11 @@ p.write_text(s.replace(anchor, hook, 1))
 PY
 }
 
-# GPU/CPU tuning from start-strata.sh (measured 2026-11-21): <=280-294 W, no SCLK max (coil whine), VRAM 1400 (daily since 2026-11-23; 1500 crashes).
-SCLK=${SCLK:-2300}; MCLK=${MCLK:-1400}; VO=${VO:--50}; WATTS=${WATTS:-294}; EPP=${EPP:-performance}; BOOST=${BOOST:-1}
+# GPU/CPU tuning: core <=2300 MHz and a 294 W cap (heat, coil whine); VRAM clock and voltage at the card's stock values.
+# Until 2026-12-07 the default was VRAM 1400 MHz and -50 mV. After the card dropped off the bus under the 3,000 MHz perf
+# mode it failed with those two at 2,300 MHz as well, and ran clean at stock: no undervolt and no VRAM overclock by default.
+# The old values are still there by hand: MCLK=1400 VO=-50 ./strata-rdna3.sh qwen4 serve
+SCLK=${SCLK:-2300}; MCLK=${MCLK:-1250}; VO=${VO:-0}; WATTS=${WATTS:-294}; EPP=${EPP:-performance}; BOOST=${BOOST:-1}
 
 card() { for c in /sys/class/drm/card*/device; do [ "$(cat "$c/device" 2>/dev/null)" = 0x744c ] && { echo "$c"; return; }; done; }
 
@@ -294,7 +297,7 @@ case "${1:-}" in
   setup) [ "$QWEN4" = 1 ] && qwen4_setup || { echo "setup is for Qwen4 (./strata-rdna3.sh qwen4 setup); Flash-Next: install"; exit 1; } ;;
   mtp4) mtp4 ;;
   serve) serve ;;
-  perf) SCLK=3000; MCLK=1400; serve ;;   # opt-in perf mode (coil whine, at the 294 W cap): ~122 vs ~114 tok/s; `serve` returns to daily clocks
+  perf) SCLK=2945; MCLK=1250; VO=0; serve ;;   # opt-in: the card's stock clock limit at the 294 W cap, stock voltage (coil whine); `serve` returns to 2,300 MHz. The old 3,000 MHz / -50 mV perf mode crashed the card on 2026-12-07
   stop) stop_all ;;
   monitor) STRATA_PYTHON="$SRC/.venv/bin/python" exec "$SRC/bin/strata" monitor --url "http://127.0.0.1:$PORT" ;;   # live TUI; q detaches, server keeps running
   speed) tail -n "${N:-10}" -F "$LOG" | grep --line-buffered -oE 'prompt [0-9]+ tokens.*tok/s\)|drafts accepted [0-9]+ of [0-9]+' ;;

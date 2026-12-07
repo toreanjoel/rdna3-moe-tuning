@@ -56,12 +56,12 @@ keep a waiting kernel's blocks from taking room before the kernel it waits for h
 
 **The owner's perf tune crashed the machine once** (3,200 MHz / -100 mV / 294 W; "data fabric sync flood", the card
 dropped off PCIe). Before that it measured +7-19% in the server. Numbers in LOG.md step 5.
-**The launcher's milder `perf` mode also crashed, on 2026-12-07** (3,000 MHz / -50 mV / 294 W). It measured +9.1%
-server decode over five interleaved pairs with no errors in about 40 minutes of benchmark load, then dropped the card
-off PCIe after 51 minutes of the owner's own use (`SMU: No response`, `device lost from bus!`). After the restart the
-driver stayed hung (`MES ring buffer is full`) until a full power-off. Do not use 3,000 MHz as a daily setting. If
-the clocks are tried again: a lower step (2,500-2,700 MHz), and a soak of hours, not minutes, before any number is
-quoted.
+**GPU tune, read this first (2026-12-07).** The 3,000 MHz / -50 mV `perf` mode measured +9.1% and then dropped the
+card off PCIe after 51 minutes of use. After that the card failed on the old daily tune too (2,300 / 1,400 MHz,
+-50 mV), and ran clean at stock. The default is now 2,300 MHz, 294 W, stock VRAM clock (1,250 MHz), stock voltage:
+218 / 218 English, 278 / 245 code greedy (one 5-repeat run), 3-8% below the old tune. Open: a soak of hours on the new
+default; which old setting failed (undervolt or VRAM clock), added back one at a time; any clock above 2,300 MHz only
+at stock voltage and only after a soak. After a GPU crash a restart is not enough: power the machine off fully.
 
 **Where 500 tok/s stands:** the best case (CLI, code, greedy) is 327. A round is ~13.5 ms; the graph's per-node cost
 (~3 us x ~560 nodes) is about 1.7 ms of it and the chain was the one idea that attacked it directly. What is left
