@@ -819,8 +819,9 @@ Measured on this card at the default tune (2,300 / 1,250 MHz, 0 mV, 294 W), `rdn
 - **Decode is level** (mean of the eight cells -1.6%, single runs, inside the noise of one run), on a larger quant
   (23.7 GB file against 20.5 GB).
 - **Prompt reading is 59% / 34% faster** at 4K / 32K.
-- **One greedy reply of 20 misses its hidden codes** in every run (English 32K, repeat 3); the other engine returns
-  20 of 20. Not looked into yet.
+- **One greedy reply of 20 misses its hidden codes** in every run (English 32K, repeat 3). It is a refusal, not a
+  reading error: the reply starts "I cannot provide the secret codes found in the records" and then writes the guide;
+  repeat 2 of the same prompt returns all three. UD-IQ4_XS on the earlier engine returns 20 of 20.
 - **The 64K window matters:** at `--max-context 131072` not every expert stays on the card and the short test drops
   from 324 to 252 tok/s (code) and 227 to 176 (prose).
 - **Own-packet dispatch crashes on the system ROCm 7.2.4** (`hsa_memory_copy` of the argument span in

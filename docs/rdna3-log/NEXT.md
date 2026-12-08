@@ -27,7 +27,6 @@ Measured and dropped on this base: step 6 (`STRATA_DF_MTP1`), because loading th
 card with UD-Q4_K_M (LOG.md).
 
 We will try these next:
-1. The one greedy reply that misses its hidden codes (English 32K, repeat 3).
 2. Whether a 131K window can keep every expert on the card (it costs about 22% today): a smaller quant on q4_lite
    (its kernels take Q4_K only today), or fewer K/V bytes.
 3. The Qwen4 DFlash2 checkpoint's download link for `q4km setup` (today it must already be in `data/models`).
