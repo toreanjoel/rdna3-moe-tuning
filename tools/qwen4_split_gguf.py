@@ -43,8 +43,9 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from _paths import gguf_lib  # noqa: E402
-gguf = gguf_lib()
+from _paths import add_gguf_py  # noqa: E402   (rdna3-moe-tuning: llama.cpp's gguf-py here; Strata has its own strata_gguf)
+add_gguf_py()
+import gguf  # noqa: E402
 
 
 def merged_splits(meta: dict) -> dict:

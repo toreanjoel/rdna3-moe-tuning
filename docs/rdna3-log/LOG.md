@@ -831,5 +831,11 @@ Measured on this card at the default tune (2,300 / 1,250 MHz, 0 mV, 294 W), `rdn
 - Strata-rdna3's README reports 239.5 / 342.3 tok/s (English / code at 4K) on its maintainer's machine; that was not
   reproduced here. Its GPU tune is not stated.
 
+- **Step 6 (the MTP layer drafts the first token) was ported and dropped on this base.** The port compiles (191
+  lines, kept outside the repo as a patch), but it needs the MTP layer loaded beside DFlash2, and with UD-Q4_K_M
+  that leaves room for 9,508 of the 10,240 experts: the short test falls from 285 to 197 tok/s (code) and 237 to 163
+  (prose) before step 6 does anything. Its measured gain on the earlier engine was 2.5%.
+
 Setup and start: `./strata-rdna3.sh q4km setup`, then `./strata-rdna3.sh q4km serve` (`rdna3/qwen4-q4km.sh`).
-`rdna3/xbench.py` on this branch does not yet run against the newer server code (it was run from branch `main`).
+The recorded rows were measured with `rdna3/xbench.py` of branch `main`; this branch's copy now builds the same prompts
+(checked by hash) after a one-line fix in `rdna3/bench.py`.

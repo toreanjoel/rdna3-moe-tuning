@@ -50,6 +50,7 @@ def encoder(cfg):
                                json.loads((path / "token_type.json").read_text()))
     service.template = ChatTemplate(path / "chat_template.jinja")
     service.effort_end = False
+    service.family = None   # the newer server reads it in render_prompt (None: the Qwen form, as before)
     service.literals = literal_tags(getattr(service.tok, "control_tokens", ()))
     service.prompts = None                                # no kept-prompt reuse: every count is a full encode
     return service

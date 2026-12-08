@@ -23,13 +23,16 @@ The base is now Strata-rdna3 `main` (5a2a4d30) with this repo's setup, tools, lo
 moves to Strata-rdna3's q4_lite engine"). Start: `./strata-rdna3.sh q4km setup`, then `./strata-rdna3.sh q4km serve`.
 Branch `main` still holds the earlier QWEN4_35B engine (UD-IQ4_XS, steps 5 and 6) and is what the installed server runs.
 
+Measured and dropped on this base: step 6 (`STRATA_DF_MTP1`), because loading the MTP layer pushes experts off the
+card with UD-Q4_K_M (LOG.md).
+
 We will try these next:
-1. The step 6 first-token MTP draft on the q4_lite engine (`STRATA_DF_MTP1`): measure against plain q4_lite.
-2. `rdna3/xbench.py` against the newer server code, so this branch records its own runs.
-3. The one greedy reply that misses its hidden codes (English 32K, repeat 3).
-4. Whether a 131K window can keep every expert on the card (it costs about 22% today).
-5. The Qwen4 DFlash2 checkpoint's download link for `q4km setup` (today it must already be in `data/models`).
-6. Re-measure the README's other rows on this base, then make this branch `main`.
+1. The one greedy reply that misses its hidden codes (English 32K, repeat 3).
+2. Whether a 131K window can keep every expert on the card (it costs about 22% today): a smaller quant on q4_lite
+   (its kernels take Q4_K only today), or fewer K/V bytes.
+3. The Qwen4 DFlash2 checkpoint's download link for `q4km setup` (today it must already be in `data/models`).
+4. Re-measure the README's other rows on this base, then make this branch `main`.
+5. A longer run at the default tune (stability is not proven by benchmarks).
 
 ## Where we stopped, 2026-12-06 night (steps 5 and 6 in use - pick up here)
 
