@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # strata-rdna3.sh — install, run and benchmark the RDNA3 Strata fork (nicejunjie/Strata-rdna3) on one RX 7900 XTX.
 # Usage: ./strata-rdna3.sh install | mtp4 | serve | perf | stop | status | monitor | speed | quality | tune | patch | build | bench [lengths] | uninstall
+#        ./strata-rdna3.sh q4km [setup|serve|stop]            Qwen4-35B-A3B UD-Q4_K_M on the q4_lite engine (rdna3/qwen4-q4km.sh)
 #        ./strata-rdna3.sh qwen4 [setup|build|serve|bench]   Qwen4-35B-A3B (README "Qwen4-35B-A3B"); or SETUP=qwen4-1gpu with any command
 # Env: FAST MTP HNORM DVOCAB CUMX CTX HOST PORT SETUP GPUS TUNE SCLK MCLK VO WATTS EPP BOOST, XENV/XARGS (engine overrides), NAME/REPEATS (bench)
 set -euo pipefail
@@ -69,6 +70,7 @@ stop_all() {
   pkill -TERM -f '[r]dna3/run.py' || true
   pkill -TERM -f '[e]ngine/strata --serve' || true
   pkill -TERM -f '[s]erve/server.py --engine strata' || true
+  pkill -TERM -f '[s]erve.server --engine strata' || true   # rdna3/qwen4-q4km.sh (python -m serve.server)
   command -v strata >/dev/null && strata launch --stop >/dev/null 2>&1 || true
   ~/.local/bin/strata launch --stop >/dev/null 2>&1 || true
   pkill -TERM -f '[s]trata --serve --pack' || true
@@ -293,6 +295,9 @@ uninstall() {
 }
 
 case "${1:-}" in
+  q4km)   # Qwen4-35B-A3B UD-Q4_K_M on Strata-rdna3's q4_lite engine: ./strata-rdna3.sh q4km setup|serve|stop
+    shift; [ "${1:-serve}" = serve ] && stop_all
+    PY="$SRC/.venv/bin/python" TUNER="$0" D="$D" PORT="$PORT" LOGS="$R/logs" exec "$SRC/rdna3/qwen4-q4km.sh" "${1:-serve}" ;;
   install) install ;;
   setup) [ "$QWEN4" = 1 ] && qwen4_setup || { echo "setup is for Qwen4 (./strata-rdna3.sh qwen4 setup); Flash-Next: install"; exit 1; } ;;
   mtp4) mtp4 ;;

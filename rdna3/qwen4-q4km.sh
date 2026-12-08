@@ -1,32 +1,77 @@
 #!/usr/bin/env bash
-# Qwen4-35B-A3B UD-Q4_K_M on one RX 7900 XTX with this repo's q4_lite engine (README "Qwen4-35B-A3B (UD-Q4_K_M)").
-#   rdna3/qwen4-q4km.sh serve | stop | config
+# Qwen4-35B-A3B UD-Q4_K_M on one RX 7900 XTX with this repo's q4_lite engine (README.strata-rdna3.md "Qwen4-35B-A3B").
+#   rdna3/qwen4-q4km.sh setup | serve | stop | config
+# setup, once (24 GB download; the 11.5 GB n-gram table is shared with UD-IQ4_XS when that is already there): the Unsloth
+# UD-Q4_K_M GGUF, its 40-layer trunk view (tools/qwen4_split_gguf.py, from Strata), the pack, the all-experts profile,
+# the DFlash2 drafter pack and its full draft vocabulary, and the q4_lite engine.  Idempotent.
 # Env: D (data folder: models/ packs/), U (converted files, default $D/up1208), EXE, PORT, CTX (default 65536: every expert
 # stays on the card), OWN (1 = own-packet dispatch with per-kernel argument copies, 0 = hipGraphLaunch), PY (python with the
-# server's packages), TUNER (a script run as `$TUNER tune` before the server starts, e.g. the power-cap launcher).
+# server's packages and numpy), GGUF_PY (llama.cpp's gguf-py, v1.1.1 or newer), DF2_URL (folder URL holding the Qwen4
+# DFlash2 model.safetensors and config.json, when they are not already in $D/models/Qwen4-35B-A3B/dflash2), ROCWMMA
+# (rocWMMA's library/include), TUNER (a script run as `$TUNER tune` before the server starts, e.g. the power-cap launcher).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 D=${D:-$HOME/work/rdna3/data}; U=${U:-$D/up1208}; M=$D/models/Qwen4-35B-A3B
 EXE=${EXE:-$HERE/build-q4lite/strata}; PORT=${PORT:-8080}; CTX=${CTX:-65536}; OWN=${OWN:-1}
 PY=${PY:-python3}; LOGS=${LOGS:-$HERE/logs}; CFG=$LOGS/qwen4-q4km-$PORT.json
+PLE=$M/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf     # the n-gram table: the same bytes in every Unsloth quant
+[ -s "$PLE" ] || PLE=$M/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf
+PROFILE=$U/expert-profile.bin
+say() { printf '\n== %s\n' "$*"; }
+
+setup() {
+  local HF=https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main GP=${GGUF_PY:-$HOME/work/rdna3/llama.cpp-v1.1.1/gguf-py}
+  [ -d "$GP" ] || { echo "gguf-py not found at $GP (clone llama.cpp v1.1.1 or newer, or set GGUF_PY)"; exit 1; }
+  mkdir -p "$M/UD-Q4_K_M" "$M/dflash2" "$U/dflash2-pack" "$LOGS"
+  say "download (resumable)"
+  [ -s "$U/qwen4-35b-a3b-trunk40.gguf" ] || curl -fL --retry 5 -C - -o "$M/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf" "$HF/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf"
+  [ -s "$PLE" ] || curl -fL --retry 5 -C - -o "$PLE" "$HF/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf"
+  local f
+  for f in model.safetensors config.json; do
+    [ -s "$M/dflash2/$f" ] && continue
+    [ -n "${DF2_URL:-}" ] || { echo "the Qwen4 DFlash2 drafter is missing: put model.safetensors and config.json in $M/dflash2, or set DF2_URL"; exit 1; }
+    curl -fL --retry 5 -C - -o "$M/dflash2/$f" "$DF2_URL/$f"
+  done
+  cd "$HERE"
+  say "trunk view"
+  [ -s "$U/qwen4-35b-a3b-trunk40.gguf" ] || STRATA_GGUF_PY="$GP" "$PY" tools/qwen4_split_gguf.py \
+    --gguf "$M/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf" --out "$U/qwen4-35b-a3b-trunk40.gguf"
+  say "pack"
+  [ -s "$U/pack-trunk40/index.txt" ] || STRATA_GGUF_PY="$GP" "$PY" tools/iq_pack.py --gguf "$U/qwen4-35b-a3b-trunk40.gguf" --out "$U/pack-trunk40" --compat-bf16
+  [ -s "$PROFILE" ] || "$PY" -c 'import sys; sys.path.insert(0, "tools"); import make_profile as M; M.N_LAYER = 40; M.write_profile(sys.argv[1], [(l, e) for l in range(40) for e in range(256)], n_expert=256)' "$PROFILE"
+  say "drafter"
+  [ -s "$U/dflash2-pack/qwen4-35b-a3b-dflash2-q8_0.pack" ] || "$PY" tools/dflash2_pack.py "$M/dflash2/model.safetensors" "$M/dflash2/config.json" "$U/dflash2-pack/qwen4-35b-a3b-dflash2-q8_0.pack"
+  [ -s "$U/dflash2-pack/draft_vocab_full.bin" ] || "$PY" -c 'import numpy as np, sys; np.arange(248320, dtype=np.int32).tofile(sys.argv[1])' "$U/dflash2-pack/draft_vocab_full.bin"
+  say "engine (q4_lite)"
+  cmake -S . -B build-q4lite -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTRATA_GEOMETRY=q4_lite -DSTRATA_ENABLE_HIP=ON -DSTRATA_PREFILL_MMQ=ON \
+    -DSTRATA_MMQ_KQUANTS=ON -DSTRATA_NATIVE_EXPERTS=ON -DCMAKE_HIP_ARCHITECTURES=gfx1100 -DCMAKE_HIP_COMPILER=/opt/rocm/llvm/bin/clang++ \
+    -DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm -DCMAKE_PREFIX_PATH=/opt/rocm "-DCMAKE_HIP_FLAGS=--rocm-path=/opt/rocm --rocm-device-lib-path=/opt/rocm/amdgcn/bitcode" \
+    ${ROCWMMA:+-DSTRATA_ROCWMMA_INCLUDE_DIR=$ROCWMMA} > "$LOGS/build-q4lite-configure.log" 2>&1 || { tail -20 "$LOGS/build-q4lite-configure.log"; exit 1; }
+  nice cmake --build build-q4lite --target strata 2>&1 | tail -2
+  echo "done: $0 serve"
+}
+
 config() {
   mkdir -p "$LOGS"
-  "$PY" - "$HERE/docs/qwen4/strata-qwen4-best-1gpu.json" "$CFG" <<PY
-import json, sys
-c = json.load(open(sys.argv[1]))
-s = json.dumps(c)
-s = s.replace("/models/qwen4-35b-a3b/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf", "$M/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf")
-s = s.replace("/models/qwen4-35b-a3b/expert-profile.bin", "$D/packs/qwen4-35b-iq4xs/expert-profile-all.bin").replace("/models/qwen4-35b-a3b", "$U")
+  PLE="$PLE" PROFILE="$PROFILE" U="$U" EXE="$EXE" PORT="$PORT" OWN="$OWN" CTX="$CTX" "$PY" - "$HERE/docs/qwen4/strata-qwen4-best-1gpu.json" "$CFG" <<'PYEOF'
+import json, os, sys
+E = os.environ
+s = open(sys.argv[1]).read()
+s = s.replace("/models/qwen4-35b-a3b/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf", E["PLE"])
+s = s.replace("/models/qwen4-35b-a3b/expert-profile.bin", E["PROFILE"]).replace("/models/qwen4-35b-a3b", E["U"])
 c = json.loads(s)
-c["exe"] = "$EXE"; c["port"] = $PORT; c["model_name"] = "qwen4-35b-a3b"
-c["env"] = {"STRATA_NO_ARENA_THP": "1", **({"STRATA_OWN_DISPATCH_NOSPAN": "1"} if "$OWN" == "1" else {"STRATA_OWN_DISPATCH": "0"})}
-a = c["args"]; a[a.index("--max-context") + 1] = "$CTX"
+c["exe"] = E["EXE"]; c["port"] = int(E["PORT"]); c["model_name"] = "qwen4-35b-a3b"
+c["env"] = {"STRATA_NO_ARENA_THP": "1", **({"STRATA_OWN_DISPATCH_NOSPAN": "1"} if E["OWN"] == "1" else {"STRATA_OWN_DISPATCH": "0"})}
+a = c["args"]; a[a.index("--max-context") + 1] = E["CTX"]
 json.dump(c, open(sys.argv[2], "w"), indent=1)
-PY
+PYEOF
   echo "$CFG"
 }
+
 stop() { pkill -f "serve.server --engine strata --config $CFG" 2>/dev/null || true; sleep 3; pkill -f "^$EXE" 2>/dev/null || true; }
+
 case "${1:-serve}" in
+  setup) setup ;;
   config) config ;;
   stop) stop ;;
   serve)
@@ -35,5 +80,5 @@ case "${1:-serve}" in
     cd "$HERE"; nohup "$PY" -m serve.server --engine strata --config "$CFG" --port "$PORT" --no-api-key > "$LOGS/qwen4-q4km-$PORT.log" 2>&1 &
     for _ in $(seq 1 100); do curl -s -m 2 "http://127.0.0.1:$PORT/health" 2>/dev/null | grep -qi 'ok\|ready' && { echo "serving http://127.0.0.1:$PORT/v1 (log $LOGS/qwen4-q4km-$PORT.log)"; exit 0; }; sleep 3; done
     echo "did not start; see $LOGS/qwen4-q4km-$PORT.log"; exit 1 ;;
-  *) echo "usage: $0 serve|stop|config"; exit 2 ;;
+  *) echo "usage: $0 setup|serve|stop|config"; exit 2 ;;
 esac
