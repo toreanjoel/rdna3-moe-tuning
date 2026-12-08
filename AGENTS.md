@@ -37,3 +37,7 @@ undervolt or a VRAM overclock by default: the old -50 mV / 1,400 MHz tune failed
 - Keep the docs' style: plain words, short sentences, measured numbers with what they were measured on.
 - Work goes on `main`; one project serves every model. The upstream Windows / Mac / Intel / app / packaging parts
   were removed on 2026-12-05 and stay in git history; on a merge from upstream, keep them deleted.
+  Since 2026-12-08 `main` is Strata-rdna3's tree with this repo's parts on top; removed again from it: `apps/`,
+  `sycl/`, `metal/`, `packaging/`, `docker/`, `integrations/`, `bench/results/`, `.github/workflows`,
+  `.github/scripts`, the `.bat` files, `Dockerfile`, `.dockerignore` and the translated READMEs. A merge from
+  upstream that changes one of them reports a modify/delete conflict: resolve it with `git rm` on that path.
