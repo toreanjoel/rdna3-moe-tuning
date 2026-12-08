@@ -1,0 +1,16 @@
+{
+ "model": "Qwen4-35B-A3B IQ4_XS",
+ "date": "2026-12-06",
+ "commit": "3eb7bef8 + working tree",
+ "test": "CLI engine (rdna3/q4quick.sh), 512 greedy tokens a prompt, the second arm of three alternating A/B pairs",
+ "note": "daily tune (2,300 / 1,400 MHz, -50 mV, 294 W cap); output hash 34e4c977 on every run",
+ "rows": [
+  {"setting": "before step 5", "code": 306.9, "prose": 182.5},
+  {"setting": "+ GDN_FUSE", "code": 311.6, "prose": 185.4},
+  {"setting": "+ ROUTER_THRESH", "code": 314.0, "prose": 186.9},
+  {"setting": "+ ROUTE_SHPAIR", "code": 320.1, "prose": 190.3},
+  {"setting": "+ SH_SWQ", "code": 323.7, "prose": 192.6},
+  {"setting": "+ SH_DOWN_DEFER", "code": 325.0, "prose": 194.4},
+  {"setting": "+ ROUTE_RR", "code": 327.4, "prose": 194.6}
+ ]
+}

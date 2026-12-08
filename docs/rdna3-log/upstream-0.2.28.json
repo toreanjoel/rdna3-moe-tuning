@@ -1,0 +1,12 @@
+{
+ "model": "Qwen4-35B-A3B IQ4_XS",
+ "date": "2026-12-06",
+ "commit": "3eb7bef8 + working tree (step 5), against Niko1221/Strata v0.2.28 (engine 0.1.75.0, q4_lite, HIP gfx1100)",
+ "test": "CLI engine, the two q4quick prompts, 512 greedy tokens each, single runs (upstream repeated: 144.5 / 125.1)",
+ "note": "same card, pack and model files; daily tune (2,300 / 1,400 MHz, -50 mV, 294 W cap). Prose text differs between drafters, so compare prose only within MTP",
+ "rows": [
+  {"setting": "upstream 0.2.28, MTP drafts", "code": 144.6, "prose": 124.8},
+  {"setting": "this engine, MTP drafts", "code": 255.9, "prose": 230.2},
+  {"setting": "this engine, DFlash2 (default)", "code": 327.7, "prose": 194.8}
+ ]
+}

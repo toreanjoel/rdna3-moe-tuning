@@ -1,0 +1,53 @@
+{
+ "_": "per 'model quant': the runs compare-<model>-<quant> shows, [label, name on the chart], in this order (the last engine run is drawn blue). Every run is still in progress-* and TABLE.md",
+ "qwen4-35b-a3b UD-IQ4_XS": [
+  [
+   "llama.cpp v1.1.1",
+   "llama.cpp v1.1.1"
+  ],
+  [
+   "llama.cpp v1.1.1 + MTP",
+   "llama.cpp v1.1.1 + MTP"
+  ],
+  [
+   "MTP baseline (same session)",
+   "this engine, MTP drafts"
+  ],
+  [
+   "DFlash2 default (5 reps)",
+   "this engine, DFlash2 drafts (before the expert kernel fixes)"
+  ],
+  [
+   "safe tune, stock voltage (greedy)",
+   "this engine, DFlash2 drafts (now, greedy)"
+  ],
+  [
+   "safe tune, stock voltage (temp 1)",
+   "this engine, DFlash2 drafts (now, temperature 1)"
+  ]
+ ],
+ "qwen4-35b-a3b UD-Q5_K_M": [
+  [
+   "llama.cpp v1.1.1",
+   "llama.cpp v1.1.1 (--n-cpu-moe 8)"
+  ],
+  [
+   "llama.cpp v1.1.1 + MTP",
+   "llama.cpp v1.1.1 + MTP (--n-cpu-moe 8)"
+  ],
+  [
+   "rdna3-moe-tuning, Q5_K_M (untuned)",
+   "this engine, experts in layer order"
+  ],
+  [
+   "rdna3-moe-tuning, Q5_K_M + usage profile",
+   "this engine, experts ranked by use (now)"
+  ]
+ ],
+ "qwen3.8-flash-next IQ3_S": [
+  [
+   "strata-rdna3 (prod)",
+   "this engine"
+  ]
+ ]
+}
