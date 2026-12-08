@@ -781,3 +781,55 @@ and stock voltage; it has not been soaked. The old values are still available by
 
 Launcher: `strata-rdna3.sh` (snapshot in `rdna3/launcher/`). Rows in `results.jsonl`: `safe tune, stock voltage
 (greedy)` / `(temp 1)`.
+
+## Qwen4: GSQ-RCO IQ3_XXS tried and parked, 2026-12-08
+
+ISTA-DASLab's GSQ-RCO IQ3_XXS quant (3.25 bits a weight, 14 GB on the card, 5 GiB less expert cache than UD-IQ4_XS)
+runs on the QWEN4_35B engine after two changes: the converter stores its BF16 `attn_k` / `attn_v` as Q8_0
+(`tools/qwen4_strata_gguf.py --kv-q8`), and the IQ2 / IQ3 formats are allowed as expert down rows. A new 8-lane down
+kernel for those formats (`native_down_iq_s8_kernel`, same tokens as the generic one) took the short code test from 269
+to 293 tok/s. On the server it is a draw with UD-IQ4_XS, so it was **not adopted**:
+
+| server tok/s, mean of 2 same-session pairs | UD-IQ4_XS | GSQ-RCO IQ3_XXS | change |
+|---|---|---|---|
+| greedy, English 4K / 32K | 217.9 / 212.8 | 214.2 / 198.1 | -1.7% / -6.9% |
+| greedy, code 4K / 32K | 269.5 / 257.2 | 279.4 / 264.4 | +3.7% / +2.8% |
+| temperature 1, English 4K / 32K | 203.5 / 207.3 | 203.4 / 196.8 | -0.0% / -5.0% |
+| temperature 1, code 4K / 32K | 273.4 / 240.6 | 265.8 / 253.4 | -2.8% / +5.4% |
+
+Mean of the eight cells -0.6%; prompt reading 4-5% slower. Unrecorded runs (`--no-record`), no llama.cpp quality check
+was run. Its gate/up kernels cost about 50 us a call against 38 for IQ4_XS. The code is on branch `main` only
+(uncommitted there at the time of writing), not on this branch.
+
+## The base moves to Strata-rdna3's q4_lite engine, 2026-12-08
+
+Strata-rdna3 (`nicejunjie/Strata-rdna3`, the fork this repo started from) added its own Qwen4-35B-A3B support on
+2026-12-07/08: geometry `q4_lite`, UD-Q4_K_M, a fused routed-expert kernel, its own packet dispatch, a faster prompt
+path. This branch takes its `main` (5a2a4d30) as the base and carries this repo's setup, tools, log and tables on top.
+Measured on this card at the default tune (2,300 / 1,250 MHz, 0 mV, 294 W), `rdna3/xbench.py`, 5 repeats:
+
+| server tok/s | QWEN4_35B engine, UD-IQ4_XS, 131K window (same session, unrecorded) | q4_lite, UD-Q4_K_M, 64K window (recorded) |
+|---|---|---|
+| greedy, English 4K / 32K | 215.5 / 215.7 | 218.3 / 201.1 |
+| greedy, code 4K / 32K | 264.1 / 251.8 | 253.8 / 282.6 |
+| temperature 1, English 4K / 32K | 207.7 / 201.8 | 206.6 / 205.2 |
+| temperature 1, code 4K / 32K | 271.4 / 249.0 | 248.8 / 227.2 |
+| prompt reading, greedy English 4K / 32K | 3,753 / 4,824 | 5,977 / 6,472 |
+
+- **Decode is level** (mean of the eight cells -1.6%, single runs, inside the noise of one run), on a larger quant
+  (23.7 GB file against 20.5 GB).
+- **Prompt reading is 59% / 34% faster** at 4K / 32K.
+- **One greedy reply of 20 misses its hidden codes** in every run (English 32K, repeat 3); the other engine returns
+  20 of 20. Not looked into yet.
+- **The 64K window matters:** at `--max-context 131072` not every expert stays on the card and the short test drops
+  from 324 to 252 tok/s (code) and 227 to 176 (prose).
+- **Own-packet dispatch crashes on the system ROCm 7.2.4** (`hsa_memory_copy` of the argument span in
+  `OwnDispatch::snap_args`). `STRATA_OWN_DISPATCH_NOSPAN=1` (this branch) copies each kernel's arguments separately:
+  about +2.5% decode over `STRATA_OWN_DISPATCH=0` (two greedy runs each).
+- **Settings:** `--spec 6 / 7`, `--draft-conf 0.25 / 0.45 / 0.55`, `GPU_MAX_HW_QUEUES=4 / 6` and the hipBLASLt tuning
+  file all land within 2% of the default on the two short prompts (1,024 tokens). Nothing changed.
+- Strata-rdna3's README reports 239.5 / 342.3 tok/s (English / code at 4K) on its maintainer's machine; that was not
+  reproduced here. Its GPU tune is not stated.
+
+Setup and start: `./strata-rdna3.sh q4km setup`, then `./strata-rdna3.sh q4km serve` (`rdna3/qwen4-q4km.sh`).
+`rdna3/xbench.py` on this branch does not yet run against the newer server code (it was run from branch `main`).

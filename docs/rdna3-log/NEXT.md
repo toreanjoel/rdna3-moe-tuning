@@ -17,6 +17,20 @@ the correctness checks, [TABLE.md](TABLE.md) and `img/` for every result.
 Short prompts on IQ4_XS: code ~300-330 tok/s, prose ~220-225 (CLI quick test, DFlash2). Several chats at once (`--batch`,
 MTP drafts) reach ~245 tok/s in total.
 
+## Where we stopped, 2026-12-08 (branch `on-upstream` - pick up here)
+
+The base is now Strata-rdna3 `main` (5a2a4d30) with this repo's setup, tools, log and tables on top (LOG.md "The base
+moves to Strata-rdna3's q4_lite engine"). Start: `./strata-rdna3.sh q4km setup`, then `./strata-rdna3.sh q4km serve`.
+Branch `main` still holds the earlier QWEN4_35B engine (UD-IQ4_XS, steps 5 and 6) and is what the installed server runs.
+
+We will try these next:
+1. The step 6 first-token MTP draft on the q4_lite engine (`STRATA_DF_MTP1`): measure against plain q4_lite.
+2. `rdna3/xbench.py` against the newer server code, so this branch records its own runs.
+3. The one greedy reply that misses its hidden codes (English 32K, repeat 3).
+4. Whether a 131K window can keep every expert on the card (it costs about 22% today).
+5. The Qwen4 DFlash2 checkpoint's download link for `q4km setup` (today it must already be in `data/models`).
+6. Re-measure the README's other rows on this base, then make this branch `main`.
+
 ## Where we stopped, 2026-12-06 night (steps 5 and 6 in use - pick up here)
 
 **State: steps 5 and 6 are running.** Nothing is committed until the owner says so; until then HEAD is `3eb7bef8` and

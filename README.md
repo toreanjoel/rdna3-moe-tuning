@@ -13,7 +13,9 @@ come from system RAM.
 
 | tok/s, one RX 7900 XTX, greedy | file size vs 24 GB VRAM | decode English 4K / 32K | decode code 4K / 32K | prompt reading, English 4K / 32K |
 |---|---|---|---|---|
-| **Qwen4-35B-A3B UD-IQ4_XS**, this engine, default tune since 2026-12-07 (stock voltage) | 20.5 GB, fits | **218 / 218** | **278 / 245** | **3,891 / 5,029** |
+| **Qwen4-35B-A3B UD-Q4_K_M**, Strata-rdna3's `q4_lite` engine (this branch), 64K window | 23.7 GB, fits to 64K | **218 / 201** | **254 / 283** | **5,977 / 6,472** |
+| the same at temperature 1 (top-p 0.95, top-k 20) | | 207 / 205 | 249 / 227 | |
+| **Qwen4-35B-A3B UD-IQ4_XS**, the earlier QWEN4_35B engine (branch `main`), default tune since 2026-12-07 (stock voltage) | 20.5 GB, fits | **218 / 218** | **278 / 245** | **3,891 / 5,029** |
 | the same at temperature 1 (top-p 0.95, top-k 20) | | 203 / 203 | 264 / 229 | |
 | the same on the tune used until 2026-12-07 (VRAM 1,400 MHz, -50 mV), greedy | | 224 / 224 | 292 / 264 | 3,959 / 5,036 |
 | **Qwen4-35B-A3B UD-Q5_K_M**, this engine | 27 GB, 81% of experts in VRAM | **155 / 144** | **167 / 162** | **3,604 / 4,877** |
