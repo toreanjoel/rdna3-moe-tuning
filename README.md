@@ -5,6 +5,11 @@ kernel and measured at every step. One source tree runs two models, each at the 
 is built so more can be added. When a model is bigger than the card, the most used experts stay in VRAM and the rest
 come from system RAM.
 
+> **Since 2026-12-08 `main` is Strata-rdna3's engine with this repo's setup, tools and log on top.** Qwen4-35B-A3B
+> runs on its `q4_lite` build (UD-Q4_K_M, first table row). The Flash-Next, UD-Q5_K_M and UD-IQ4_XS rows, and the
+> sections below that describe kernels and steps, were measured on this repo's earlier engine, which is kept on the
+> branch [`main-pre-upstream`](../../tree/main-pre-upstream); they have not been re-measured on the new base.
+>
 > **Built on [Strata-rdna3](https://github.com/nicejunjie/Strata-rdna3) by nicejunjie**, the RX 7900 port of
 > [Strata](https://github.com/Niko1221/Strata) by Niko1221 and contributors. The engine, the server and the Qwen4
 > kernels are theirs; follow and star those projects for the engine work. This repo adds a one-command setup, a GPU
@@ -54,7 +59,8 @@ default row above is one 5-repeat run; the other Qwen4 IQ4_XS rows and the llama
 ```sh
 cd ~/work/rdna3
 ./strata-rdna3.sh serve            # Qwen3.8-Flash-Next  -> http://127.0.0.1:8080/v1, model "qwen-flash-iq3"
-./strata-rdna3.sh qwen4 serve      # Qwen4-35B-A3B IQ4_XS -> http://127.0.0.1:8080/v1, model "qwen4-35b-a3b"
+./strata-rdna3.sh qwen4 serve      # Qwen4-35B-A3B UD-Q4_K_M, 64K window -> http://127.0.0.1:8080/v1, model "qwen4-35b-a3b"
+./strata-rdna3.sh iq4xs serve      # the earlier engine on UD-IQ4_XS, 131K window (branch main-pre-upstream)
 SETUP=qwen4q5-1gpu ./strata-rdna3.sh serve   # Qwen4-35B-A3B Q5_K_M (set up as in docs/rdna3-log/Q5_K_M.md)
 ./strata-rdna3.sh stop | status | monitor
 ```
@@ -75,7 +81,8 @@ mkdir -p ~/work/rdna3 && cd ~/work/rdna3
 git clone https://github.com/toreanjoel/rdna3-moe-tuning engine
 cp -r engine/rdna3/launcher/* .        # the launcher and its tools sit next to the engine, data/ and logs/
 ./strata-rdna3.sh install              # Flash-Next: ROCm deps, engine build, model download, expert pack
-./strata-rdna3.sh qwen4 setup          # Qwen4: ~34 GB download, convert, pack, MTP head, build (resumable)
+./strata-rdna3.sh qwen4 setup          # Qwen4 UD-Q4_K_M: ~35 GB download, trunk view, pack, drafter pack, q4_lite build (resumable)
+./strata-rdna3.sh iq4xs setup          # the earlier engine: UD-IQ4_XS, ~34 GB (branch main-pre-upstream)
 ```
 
 After changing engine code: `./strata-rdna3.sh build` (Flash-Next, `engine/strata`) or `./strata-rdna3.sh qwen4 build`
