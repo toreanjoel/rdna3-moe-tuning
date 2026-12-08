@@ -310,7 +310,8 @@ private:
         }
         if (hi == 0) return true;
         // HIP keeps a graph's kernel arguments in one pool: one copy of the span (each copy is a DMA round trip)
-        if (hi - lo <= ((uint64_t) 16 << 20)) {
+        static const bool span_ok = std::getenv("STRATA_OWN_DISPATCH_NOSPAN") == nullptr;   // local test: per-packet argument copies
+        if (span_ok && hi - lo <= ((uint64_t) 16 << 20)) {
             std::vector<uint8_t> span(hi - lo);
             if (h.memory_copy(span.data(), (const void*) (uintptr_t) lo, span.size()) != HSA_STATUS_SUCCESS) return false;
             for (size_t i = 0; i < p.size(); ++i)
