@@ -61,6 +61,7 @@ s = s.replace("/models/qwen4-35b-a3b/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-
 s = s.replace("/models/qwen4-35b-a3b/expert-profile.bin", E["PROFILE"]).replace("/models/qwen4-35b-a3b", E["U"])
 c = json.loads(s)
 c["exe"] = E["EXE"]; c["port"] = int(E["PORT"]); c["model_name"] = "qwen4-35b-a3b"
+c["backend"] = "hip"   # AMD card: the monitor's GPU readings come from the amdgpu sysfs files (without it the server looks for NVIDIA's NVML and shows none)
 c["env"] = {"STRATA_NO_ARENA_THP": "1", **({"STRATA_OWN_DISPATCH_NOSPAN": "1"} if E["OWN"] == "1" else {"STRATA_OWN_DISPATCH": "0"})}
 a = c["args"]; a[a.index("--max-context") + 1] = E["CTX"]
 json.dump(c, open(sys.argv[2], "w"), indent=1)
@@ -77,8 +78,14 @@ case "${1:-serve}" in
   serve)
     stop; config >/dev/null
     [ -n "${TUNER:-}" ] && "$TUNER" tune
+    [ -x "$EXE" ] || { echo "no engine binary at $EXE; build it first: $0 setup"; exit 1; }
     cd "$HERE"; nohup "$PY" -m serve.server --engine strata --config "$CFG" --port "$PORT" --no-api-key > "$LOGS/qwen4-q4km-$PORT.log" 2>&1 &
-    for _ in $(seq 1 100); do curl -s -m 2 "http://127.0.0.1:$PORT/health" 2>/dev/null | grep -qi 'ok\|ready' && { echo "serving http://127.0.0.1:$PORT/v1 (log $LOGS/qwen4-q4km-$PORT.log)"; exit 0; }; sleep 3; done
-    echo "did not start; see $LOGS/qwen4-q4km-$PORT.log"; exit 1 ;;
+    SRV=$!
+    for _ in $(seq 1 100); do
+      curl -s -m 2 "http://127.0.0.1:$PORT/health" 2>/dev/null | grep -qi 'ok\|ready' && { echo "serving http://127.0.0.1:$PORT/v1 (log $LOGS/qwen4-q4km-$PORT.log)"; exit 0; }
+      kill -0 "$SRV" 2>/dev/null || { echo "the server exited while starting; last lines of $LOGS/qwen4-q4km-$PORT.log:"; tail -5 "$LOGS/qwen4-q4km-$PORT.log"; exit 1; }
+      sleep 3
+    done
+    echo "did not start in 5 minutes; see $LOGS/qwen4-q4km-$PORT.log"; exit 1 ;;
   *) echo "usage: $0 setup|serve|stop|config"; exit 2 ;;
 esac

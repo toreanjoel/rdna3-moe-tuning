@@ -14,7 +14,7 @@ SRC=${SRC:-$R/engine}                  # engine source, build, .venv
 D=${D:-$R/data}                        # models/ packs/ mtp/ for the fork
 OLD=${OLD:-$HOME/.local/share/strata/Strata-data}      # the stock Strata data folder (models reused, never moved)
 SETUP=${SETUP:-iq3-1gpu}                               # rdna3/configs/<SETUP>.json (qwen4-1gpu: Qwen4-35B-A3B)
-NEWSRC=${NEWSRC:-$([ -x "$R/strata-rdna3/rdna3/qwen4-q4km.sh" ] && echo "$R/strata-rdna3" || echo "$SRC")}   # a second checkout of main beside an older $SRC, else $SRC
+NEWSRC=${NEWSRC:-$([ -x "$R/engine-main/rdna3/qwen4-q4km.sh" ] && echo "$R/engine-main" || echo "$SRC")}   # a second checkout of main beside an older $SRC, else $SRC
 # this repo's main since 2026-12-08: Strata-rdna3's q4_lite engine (UD-Q4_K_M)
 # `qwen4 setup|serve|stop` is the q4_lite engine since 2026-12-08; `iq4xs ...` is the earlier QWEN4_35B engine on UD-IQ4_XS
 # (branch main-pre-upstream in $SRC: 131K window, steps 5 and 6)
