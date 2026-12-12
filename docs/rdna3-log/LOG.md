@@ -869,9 +869,12 @@ run, the two builds alternating (all runs: [upstream1212-pairs.json](upstream121
   same tokens with both builds on the two q4quick prompts (hashes 5e1832ba code, 37d82bc6 prose, 512 tokens).
 - **No local fix needed any more.** Their #31 fix runs own-packet dispatch on the system ROCm 7.2.4 without
   `STRATA_OWN_DISPATCH_NOSPAN` (5 CLI and 13 server runs of the new build, no crash, no GPU error in the kernel log). The setting is
-  gone from the launcher. It also removes a one-off 0.16 s at the start of the first answer: the CLI shows 314.8 ->
-  349.3 tok/s over 512 tokens but 343.1 -> 352.4 over 2,048 (1,626.7 -> 1,466.0 ms and 5,969.8 -> 5,811.3 ms: the
-  same 0.16 s, the same 113 / 392 draft rounds), so it is not a decode gain.
+  gone from the launcher.
+- **The CLI's 512-token speed moves about 10% with the machine's state, on either build.** The first CLI pairs (before
+  the server runs) gave 314.8 -> 349.3 tok/s (old -> new, twice), but after the server runs the new build gave 316.1
+  and the rebuilt `main` 316.7 / 318.7 on the same prompt with the same tokens, slower in every part of the run
+  (drafting 1.58 -> 1.71 ms a round, prompt reading too). Over 2,048 tokens the pair was 343.1 -> 352.4. So the CLI
+  gap is not a property of the build; the server pairs above are the comparison.
 - **`--kv-grow` costs nothing on short prompts.** With a 1M window, 4K / 32K decode is 219.7 / 205.0 English,
   257.5 / 282.4 code (2 runs), within 0.5% of the 64K window. All 10,240 experts stay on the card (`/metrics`:
   10,240 slots, 19,216 MiB).
