@@ -79,6 +79,12 @@ struct VerifyHits {
     const uint64_t* slot_off = nullptr;   ///< E-6: host per-slot offsets when slots differ in size (null: slot * blob)
     int64_t n_slots = 0;                  ///< E-6: how many (for the device copy)
     int64_t blob = 0;
+#if __has_include("strata/core/geometry_selected.hpp")
+    /// [claude] q4ctx: virtual slots n_slots + i (i = layer * n_expert + expert): host [n_virt] offsets from cache_base to the
+    /// expert's mapped host blob.  A residency table entry n_slots + i plans the expert like a hit, read over PCIe in place
+    const uint64_t* virt_off = nullptr;
+    int64_t n_virt = 0;
+#endif
 };
 
 class Verifier {
@@ -170,6 +176,11 @@ public:
     /// [claude] N2: capture_all also captures the long-context twins (STRATA_TOPK_SPLIT_MIN) - the pipelined decode's
     /// verifiers; off where the stage verifiers never decode past the threshold pipelined (tensor parallel)
     void set_eager_long(bool on) { eager_long_ = on; }
+    /// [claude lctx-20261211] DPF: the pooled keys may have changed outside this verifier's windows (a new request, a restored
+    /// or handed-over state): the next long window converts the whole shadow and starts without a candidate list
+#if STRATA_QSA_DPF_LAYOUT
+    void dpf_invalidate() { dpf_prev_long_ = false; }
+#endif
 
     /// LAYER SPLIT (multi-GPU): this verifier runs layers [layer_begin, layer_end) of every window.  A stage that
     /// does not start at layer 0 takes its residual from `handoff_in` instead of embedding the tokens; a stage that
@@ -213,6 +224,19 @@ public:
     /// [claude] issue #18: the persistent kernel off for the rest of the process; this verifier's and its TP peer's window
     /// graphs are dropped, so the next window is captured with the plain kernels
     void megakernel_off();
+#if __has_include("strata/core/geometry_selected.hpp")
+    /// [claude] q4ctx C3: every captured window goes (this verifier and its TP peer); the next window of each size is
+    /// captured again - after the session's K/V changed how it is held (qsa_stream_begin / qsa_stream_end)
+    void drop_graphs();
+    /// [claude] q4ctx cycle: only the long twins (STRATA_TOPK_SPLIT_MIN's windows) go - after the K/V grew past the reach they
+    /// were captured for; the short windows are captured with the fixed reach below the threshold and stay
+    void drop_long_graphs();
+    /// [claude] q4ctx cycle: the window sizes whose short (below the threshold) zero-doorbell graph is captured (bit T)
+    unsigned base_mask() const;
+    /// [claude] q4ctx cycle: capture those short windows now (this verifier and its TP peer), as their first use would at
+    /// position 0 - so the request after a K/V switch captures nothing.  Never with a window in flight.
+    bool precapture_base(unsigned mask, std::string& err);
+#endif
 
     // ================================ SEVERAL SEQUENCES IN ONE WINDOW ================================
     //
@@ -279,8 +303,13 @@ public:
     // `next_`, so the head-side accessors forward to it as a layer split's do).  Before init.
     struct TpLink {
         int rank = 0;
+#if __has_include("strata/core/geometry_selected.hpp")
+        float* inbox[4] = {};        ///< this card's inboxes (device addresses), by exchange slot k % kTpSlots (tp.hpp)
+        float* peer_inbox[4] = {};   ///< the peer card's inboxes, as this device addresses them
+#else
         float* inbox[2] = {};        ///< this card's inboxes (device addresses of pinned pages), by exchange parity
         float* peer_inbox[2] = {};   ///< the peer card's inboxes, as this device addresses them
+#endif
         uint32_t* flag = nullptr;    ///< this card's flag: the peer raises it when its partial is in my inbox
         uint32_t* flag_h = nullptr;  ///< ... its host address (the watchdog releases it)
         uint32_t* peer_flag = nullptr;
@@ -657,6 +686,15 @@ private:
     cudaStream_t cs_ = nullptr;
     cudaStream_t sh_cs_ = nullptr;
     cudaEvent_t ev_fork_ = nullptr, ev_join_ = nullptr;
+#if __has_include("strata/core/geometry_selected.hpp")
+    bool virt_ = false;   // [claude] q4ctx: VerifyHits::virt_off is on the device: a table's -1 never stops the zero-doorbell graph
+    // [claude q4reg] with virtual slots: every routed (layer, expert) entry of a window counted on the device (the fused top-k
+    // plan), so the adaptive tier - blind on the zero-doorbell graph - learns what the decode reads (usage_counts())
+    uint32_t* usage_d_ = nullptr;
+public:
+    const uint32_t* usage_counts() const { return usage_d_; }
+private:
+#endif
     // STRATA_DF_BRANCH: a layer's mixer work that reads only the layer's input, captured as parallel graph branches
     // on these side streams (record_window); the same kernels on the same inputs, only their order is freer
     bool df_branch_ = false;
@@ -805,6 +843,18 @@ private:
     float *sh_gate_ = nullptr, *sh_up_ = nullptr, *sh_g_ = nullptr;
     float* hist_snap_ = nullptr;                              // T * NG_HIST * NG_HC_DIM
     int64_t cap_ = 0, max_blocks_ = 0, attn_scratch_floats_ = 0;
+#if STRATA_QSA_DPF_LAYOUT
+    // [claude lctx-20261211] DPF (qsa_decode_select_dpf): per QSA layer a list [max_blocks] and control ints [4]; one bit row and
+    // the 8 bounds (scratch); the host epoch (staged after the positions) and the last staged window it was decided for
+    int32_t* dpf_list_ = nullptr;
+    int32_t* dpf_ctl_ = nullptr;
+    uint32_t* dpf_bits_ = nullptr;
+    float* dpf_L_ = nullptr;
+    int32_t* dpf_hist_ = nullptr;   ///< [8][65536] the rows' score histograms (zero between calls)
+    int32_t dpf_epoch_ = 0;
+    int64_t dpf_prev_pos0_ = -1;
+    bool dpf_prev_long_ = false;
+#endif
 };
 
 }  // namespace strata::core
