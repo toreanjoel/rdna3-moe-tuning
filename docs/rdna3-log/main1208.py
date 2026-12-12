@@ -1,4 +1,4 @@
-"""docs/rdna3-log/main1208.py - the README's headline charts for main since 2026-12-08 (img/main-decode-*, img/main-prompt-*).
+"""docs/rdna3-log/main1208.py - the README's headline charts for main from 2026-12-08 to 2026-12-12 (superseded by main1212.py) (img/main-decode-*, img/main-prompt-*).
 Numbers: results.jsonl ("Strata-rdna3 q4_lite, UD-Q4_K_M (greedy)", "safe tune, stock voltage (greedy)") and the llama.cpp
 + MTP rows of the README table (UD-IQ4_XS, measured 2026-12-05 on the earlier GPU tune)."""
 import os

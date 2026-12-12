@@ -6,29 +6,34 @@ The engine is **[Strata-rdna3](https://github.com/nicejunjie/Strata-rdna3)** by 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/rdna3-log/img/main-decode-dark.png">
-  <img src="docs/rdna3-log/img/main-decode-light.png" alt="Qwen4-35B-A3B on one RX 7900 XTX, decode tokens per second: llama.cpp + MTP 90-113, the earlier engine 218-278, main 201-283">
+  <img src="docs/rdna3-log/img/main-decode-light.png" alt="Qwen4-35B-A3B on one RX 7900 XTX, decode tokens per second: llama.cpp + MTP 90-113, the earlier engine 218-278, main 205-283">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/rdna3-log/img/main-prompt-dark.png">
-  <img src="docs/rdna3-log/img/main-prompt-light.png" alt="Qwen4-35B-A3B on one RX 7900 XTX, prompt reading tokens per second: llama.cpp + MTP 2,307-2,703, the earlier engine 3,891-5,029, main 5,977-6,472">
+  <img src="docs/rdna3-log/img/main-prompt-light.png" alt="Qwen4-35B-A3B on one RX 7900 XTX, prompt reading tokens per second: llama.cpp + MTP 2,307-2,703, the earlier engine 3,891-5,029, main 5,991-6,453">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/rdna3-log/img/main-context-dark.png">
+  <img src="docs/rdna3-log/img/main-context-light.png" alt="Qwen4-35B-A3B on one RX 7900 XTX, decode by prompt length: with the growing window 219 / 205 / 187 / 185 tok/s English and 258 / 283 / 223 / 218 code at 4K / 32K / 128K / 256K; the old fixed window 138 English and 184 code at 128K">
 </picture>
 
 ## At a glance
 
 | | |
 |---|---|
-| ⚙️ **Engine** | [Strata-rdna3](https://github.com/nicejunjie/Strata-rdna3) (`q4_lite` build, their `main` of 2026-12-08) |
+| ⚙️ **Engine** | [Strata-rdna3](https://github.com/nicejunjie/Strata-rdna3) (`q4_lite` build, their `main` of 2026-12-12) |
 | 🖥️ **Card** | one AMD Radeon RX 7900 XTX, 24 GB |
 | 🧠 **Model** | Qwen4-35B-A3B, Unsloth UD-Q4_K_M (23.7 GB) |
-| ✍️ **Writing** | 218 / 201 tok/s English, 254 / 283 tok/s code (4K / 32K prompt, greedy) |
-| 🎲 **At temperature 1** | 207 / 205 English, 249 / 227 code |
-| 📖 **Prompt reading** | 5,977 / 6,472 tok/s (4K / 32K) |
-| 📏 **Context** | 64K at full speed |
+| ✍️ **Writing** | 219 / 205 tok/s English, 258 / 283 tok/s code (4K / 32K prompt, greedy) |
+| 🎲 **At temperature 1** | 204 / 202 English, 246 / 228 code |
+| 📖 **Prompt reading** | 5,991 / 6,453 tok/s (4K / 32K) |
+| 📏 **Context** | 256K; the window grows as needed, so short prompts keep full speed (185 / 218 tok/s at 256K) |
 | ⚡ **Power** | capped at 294 W, stock voltage |
 | 🔌 **API** | OpenAI and Anthropic compatible, `http://127.0.0.1:8080/v1` |
 
-Measured 2026-12-08 with `rdna3/xbench.py`, 5 repeats, 256 output tokens. Every run is in the [log](docs/rdna3-log/LOG.md).
+Measured 2026-12-12 with `rdna3/xbench.py`, 5 repeats (mean of two runs), 256 output tokens. Every run is in the [log](docs/rdna3-log/LOG.md).
 
 > ### 🙏 The engine is Strata-rdna3
 > **[github.com/nicejunjie/Strata-rdna3](https://github.com/nicejunjie/Strata-rdna3)** by nicejunjie is the RX 7900
@@ -108,8 +113,7 @@ The drafter only proposes. The model decides every token, so answers are the mod
 
 | | |
 |---|---|
-| 📏 **64K context** | at 131K not every expert fits on the card and speed drops about 22% |
-| 🔧 **One local fix** | [Strata-rdna3](https://github.com/nicejunjie/Strata-rdna3)'s own-packet dispatch crashes on the system ROCm 7.2.4; this repo turns on a switch that avoids it (+2.5% over turning the feature off) |
+| 📏 **256K context** | the K/V grows as a prompt needs it (`--kv-grow`), so every expert stays on the card; a 128K prompt writes 187 / 223 tok/s (English / code), 35% / 21% faster than the old fixed 131K window. Strata-rdna3 goes to 1M (`CTX=1048576 ./strata-rdna3.sh qwen4 serve`), but reports a host-memory fault on a few one-card prompts over ~500K, so the default stops at 256K |
 | 🙅 **One refusal** | 1 of 20 benchmark replies declines to repeat the test's "secret codes" (the model's choice, not a reading error) |
 | 🌡️ **No undervolt** | an earlier -50 mV / 1,400 MHz tune failed after long use; the default is stock voltage |
 

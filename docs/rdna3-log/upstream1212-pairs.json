@@ -1,0 +1,587 @@
+{
+ "date": "2026-12-12",
+ "card": "one RX 7900 XTX, 2,300 / 1,250 MHz, 0 mV, 294 W cap",
+ "method": "rdna3/xbench.py against a fresh server per run, 256 output tokens; repeats 5 at 4K/32K, 3 at 128K/256K; runs in the order listed",
+ "runs": [
+  {
+   "run": "g1-old",
+   "side": "old",
+   "build": "main 8ddb4c9b (Strata-rdna3 5a2a4d30 + NOSPAN)",
+   "window": "64K window",
+   "mode": "greedy",
+   "cells": {
+    "english 4096": {
+     "decode": 218.8,
+     "accept": 0.64,
+     "prompt": 5985.7
+    },
+    "english 32768": {
+     "decode": 204.8,
+     "accept": 0.63,
+     "prompt": 6485.6
+    },
+    "code 4096": {
+     "decode": 255.4,
+     "accept": 0.63,
+     "prompt": 6025.0
+    },
+    "code 32768": {
+     "decode": 282.8,
+     "accept": 0.69,
+     "prompt": 6603.1
+    }
+   },
+   "codes_ok": "19/20",
+   "gpu_errors": 0
+  },
+  {
+   "run": "g1-new",
+   "side": "new",
+   "build": "upstream-1212 (Strata-rdna3 bb078137 merged)",
+   "window": "64K window",
+   "mode": "greedy",
+   "cells": {
+    "english 4096": {
+     "decode": 220.6,
+     "accept": 0.64,
+     "prompt": 6009.4
+    },
+    "english 32768": {
+     "decode": 205.8,
+     "accept": 0.63,
+     "prompt": 6472.2
+    },
+    "code 4096": {
+     "decode": 258.3,
+     "accept": 0.63,
+     "prompt": 6013.5
+    },
+    "code 32768": {
+     "decode": 283.2,
+     "accept": 0.68,
+     "prompt": 6547.7
+    }
+   },
+   "codes_ok": "19/20",
+   "gpu_errors": 0
+  },
+  {
+   "run": "g2-new",
+   "side": "new",
+   "build": "upstream-1212 (Strata-rdna3 bb078137 merged)",
+   "window": "64K window",
+   "mode": "greedy",
+   "cells": {
+    "english 4096": {
+     "decode": 220.9,
+     "accept": 0.64,
+     "prompt": 5976.9
+    },
+    "english 32768": {
+     "decode": 205.7,
+     "accept": 0.63,
+     "prompt": 6469.5
+    },
+    "code 4096": {
+     "decode": 258.2,
+     "accept": 0.63,
+     "prompt": 6004.7
+    },
+    "code 32768": {
+     "decode": 283.5,
+     "accept": 0.69,
+     "prompt": 6588.1
+    }
+   },
+   "codes_ok": "19/20",
+   "gpu_errors": 0
+  },
+  {
+   "run": "g2-old",
+   "side": "old",
+   "build": "main 8ddb4c9b (Strata-rdna3 5a2a4d30 + NOSPAN)",
+   "window": "64K window",
+   "mode": "greedy",
+   "cells": {
+    "english 4096": {
+     "decode": 216.7,
+     "accept": 0.64,
+     "prompt": 5980.4
+    },
+    "english 32768": {
+     "decode": 204.1,
+     "accept": 0.63,
+     "prompt": 6471.0
+    },
+    "code 4096": {
+     "decode": 257.7,
+     "accept": 0.63,
+     "prompt": 6000.3
+    },
+    "code 32768": {
+     "decode": 282.2,
+     "accept": 0.69,
+     "prompt": 6590.5
+    }
+   },
+   "codes_ok": "19/20",
+   "gpu_errors": 0
+  },
+  {
+   "run": "g3-old",
+   "side": "old",
+   "build": "main 8ddb4c9b (Strata-rdna3 5a2a4d30 + NOSPAN)",
+   "window": "64K window",
+   "mode": "greedy",
+   "cells": {
+    "english 4096": {
+     "decode": 221.0,
+     "accept": 0.64,
+     "prompt": 5972.6
+    },
+    "english 32768": {
+     "decode": 205.5,
+     "accept": 0.63,
+     "prompt": 6468.0
+    },
+    "code 4096": {
+     "decode": 258.6,
+     "accept": 0.63,
+     "prompt": 6007.3
+    },
+    "code 32768": {
+     "decode": 283.0,
+     "accept": 0.69,
+     "prompt": 6605.0
+    }
+   },
+   "codes_ok": "19/20",
+   "gpu_errors": 0
+  },
+  {
+   "run": "g3-new",
+   "side": "new",
+   "build": "upstream-1212 (Strata-rdna3 bb078137 merged)",
+   "window": "64K window",
+   "mode": "greedy",
+   "cells": {
+    "english 4096": {
+     "decode": 220.9,
+     "accept": 0.64,
+     "prompt": 6003.2
+    },
+    "english 32768": {
+     "decode": 205.7,
+     "accept": 0.63,
+     "prompt": 6463.8
+    },
+    "code 4096": {
+     "decode": 258.3,
+     "accept": 0.63,
+     "prompt": 6010.0
+    },
+    "code 32768": {
+     "decode": 279.6,
+     "accept": 0.69,
+     "prompt": 6540.7
+    }
+   },
+   "codes_ok": "19/20",
+   "gpu_errors": 0
+  },
+  {
+   "run": "t1-new",
+   "side": "new",
+   "build": "upstream-1212 (Strata-rdna3 bb078137 merged)",
+   "window": "64K window",
+   "mode": "temp1",
+   "cells": {
+    "english 4096": {
+     "decode": 206.0,
+     "accept": 0.61,
+     "prompt": 5999.7
+    },
+    "english 32768": {
+     "decode": 205.3,
+     "accept": 0.62,
+     "prompt": 6450.4
+    },
+    "code 4096": {
+     "decode": 247.4,
+     "accept": 0.6,
+     "prompt": 6008.2
+    },
+    "code 32768": {
+     "decode": 228.8,
+     "accept": 0.6,
+     "prompt": 6581.0
+    }
+   },
+   "codes_ok": "20/20",
+   "gpu_errors": 0
+  },
+  {
+   "run": "t1-old",
+   "side": "old",
+   "build": "main 8ddb4c9b (Strata-rdna3 5a2a4d30 + NOSPAN)",
+   "window": "64K window",
+   "mode": "temp1",
+   "cells": {
+    "english 4096": {
+     "decode": 205.9,
+     "accept": 0.61,
+     "prompt": 5970.8
+    },
+    "english 32768": {
+     "decode": 205.2,
+     "accept": 0.62,
+     "prompt": 6464.0
+    },
+    "code 4096": {
+     "decode": 245.1,
+     "accept": 0.6,
+     "prompt": 5998.5
+    },
+    "code 32768": {
+     "decode": 225.0,
+     "accept": 0.6,
+     "prompt": 6544.8
+    }
+   },
+   "codes_ok": "20/20",
+   "gpu_errors": 0
+  },
+  {
+   "run": "t2-old",
+   "side": "old",
+   "build": "main 8ddb4c9b (Strata-rdna3 5a2a4d30 + NOSPAN)",
+   "window": "64K window",
+   "mode": "temp1",
+   "cells": {
+    "english 4096": {
+     "decode": 205.2,
+     "accept": 0.61,
+     "prompt": 5972.6
+    },
+    "english 32768": {
+     "decode": 205.2,
+     "accept": 0.62,
+     "prompt": 6452.6
+    },
+    "code 4096": {
+     "decode": 247.7,
+     "accept": 0.6,
+     "prompt": 5999.4
+    },
+    "code 32768": {
+     "decode": 228.5,
+     "accept": 0.6,
+     "prompt": 6541.2
+    }
+   },
+   "codes_ok": "20/20",
+   "gpu_errors": 0
+  },
+  {
+   "run": "t2-new",
+   "side": "new",
+   "build": "upstream-1212 (Strata-rdna3 bb078137 merged)",
+   "window": "64K window",
+   "mode": "temp1",
+   "cells": {
+    "english 4096": {
+     "decode": 205.1,
+     "accept": 0.61,
+     "prompt": 5988.3
+    },
+    "english 32768": {
+     "decode": 205.2,
+     "accept": 0.62,
+     "prompt": 6464.3
+    },
+    "code 4096": {
+     "decode": 247.0,
+     "accept": 0.6,
+     "prompt": 5992.4
+    },
+    "code 32768": {
+     "decode": 228.7,
+     "accept": 0.6,
+     "prompt": 6539.9
+    }
+   },
+   "codes_ok": "20/20",
+   "gpu_errors": 0
+  },
+  {
+   "run": "kvs1-new",
+   "side": "new",
+   "build": "upstream-1212 (Strata-rdna3 bb078137 merged)",
+   "window": "--kv-grow, window up to 1M",
+   "mode": "greedy",
+   "cells": {
+    "english 4096": {
+     "decode": 219.6,
+     "accept": 0.64,
+     "prompt": 5983.1
+    },
+    "english 32768": {
+     "decode": 205.0,
+     "accept": 0.63,
+     "prompt": 6443.0
+    },
+    "code 4096": {
+     "decode": 257.6,
+     "accept": 0.63,
+     "prompt": 6002.9
+    },
+    "code 32768": {
+     "decode": 282.7,
+     "accept": 0.68,
+     "prompt": 6570.2
+    }
+   },
+   "codes_ok": "19/20",
+   "gpu_errors": 0
+  },
+  {
+   "run": "kvs2-new",
+   "side": "new",
+   "build": "upstream-1212 (Strata-rdna3 bb078137 merged)",
+   "window": "--kv-grow, window up to 1M",
+   "mode": "greedy",
+   "cells": {
+    "english 4096": {
+     "decode": 219.8,
+     "accept": 0.64,
+     "prompt": 5983.9
+    },
+    "english 32768": {
+     "decode": 205.0,
+     "accept": 0.63,
+     "prompt": 6451.4
+    },
+    "code 4096": {
+     "decode": 257.4,
+     "accept": 0.63,
+     "prompt": 5990.6
+    },
+    "code 32768": {
+     "decode": 282.2,
+     "accept": 0.69,
+     "prompt": 6534.5
+    }
+   },
+   "codes_ok": "19/20",
+   "gpu_errors": 0
+  },
+  {
+   "run": "kvl-new",
+   "side": "new",
+   "build": "upstream-1212 (Strata-rdna3 bb078137 merged)",
+   "window": "--kv-grow, window up to 1M",
+   "mode": "greedy",
+   "cells": {
+    "english 131072": {
+     "decode": 189.8,
+     "accept": 0.62,
+     "prompt": 5957.6
+    },
+    "english 262144": {
+     "decode": 184.9,
+     "accept": 0.65,
+     "prompt": 5586.7
+    },
+    "code 131072": {
+     "decode": 232.5,
+     "accept": 0.68,
+     "prompt": 5944.9
+    },
+    "code 262144": {
+     "decode": 218.3,
+     "accept": 0.69,
+     "prompt": 5680.8
+    }
+   },
+   "codes_ok": "12/12",
+   "gpu_errors": 0
+  },
+  {
+   "run": "l131-old",
+   "side": "old",
+   "build": "main 8ddb4c9b (Strata-rdna3 5a2a4d30 + NOSPAN)",
+   "window": "131K fixed window",
+   "mode": "greedy",
+   "cells": {
+    "english 130560": {
+     "decode": 138.3,
+     "accept": 0.63,
+     "prompt": 5892.4
+    },
+    "code 130560": {
+     "decode": 184.0,
+     "accept": 0.69,
+     "prompt": 4376.4
+    }
+   },
+   "codes_ok": "5/6",
+   "gpu_errors": 0
+  },
+  {
+   "run": "l131-new",
+   "side": "new",
+   "build": "upstream-1212 (Strata-rdna3 bb078137 merged)",
+   "window": "--kv-grow, window up to 256K (the new default)",
+   "mode": "greedy",
+   "cells": {
+    "english 130560": {
+     "decode": 186.7,
+     "accept": 0.62,
+     "prompt": 6027.6
+    },
+    "code 130560": {
+     "decode": 222.9,
+     "accept": 0.64,
+     "prompt": 4539.4
+    }
+   },
+   "codes_ok": "5/6",
+   "gpu_errors": 0
+  },
+  {
+   "run": "fin-g1",
+   "side": "new",
+   "build": "upstream-1212 (Strata-rdna3 bb078137 merged)",
+   "window": "--kv-grow, window up to 256K (the new default)",
+   "mode": "greedy",
+   "cells": {
+    "english 4096": {
+     "decode": 218.0,
+     "accept": 0.64,
+     "prompt": 5991.8
+    },
+    "english 32768": {
+     "decode": 204.9,
+     "accept": 0.63,
+     "prompt": 6454.6
+    },
+    "code 4096": {
+     "decode": 257.6,
+     "accept": 0.63,
+     "prompt": 5998.5
+    },
+    "code 32768": {
+     "decode": 282.9,
+     "accept": 0.68,
+     "prompt": 6594.6
+    }
+   },
+   "codes_ok": "19/20",
+   "gpu_errors": 0
+  },
+  {
+   "run": "fin-t1",
+   "side": "new",
+   "build": "upstream-1212 (Strata-rdna3 bb078137 merged)",
+   "window": "--kv-grow, window up to 256K (the new default)",
+   "mode": "temp1",
+   "cells": {
+    "english 4096": {
+     "decode": 203.3,
+     "accept": 0.61,
+     "prompt": 5963.0
+    },
+    "english 32768": {
+     "decode": 204.6,
+     "accept": 0.62,
+     "prompt": 6444.1
+    },
+    "code 4096": {
+     "decode": 246.3,
+     "accept": 0.6,
+     "prompt": 5998.5
+    },
+    "code 32768": {
+     "decode": 227.9,
+     "accept": 0.6,
+     "prompt": 6597.5
+    }
+   },
+   "codes_ok": "20/20",
+   "gpu_errors": 0
+  },
+  {
+   "run": "fin-g2",
+   "side": "new",
+   "build": "upstream-1212 (Strata-rdna3 bb078137 merged)",
+   "window": "--kv-grow, window up to 256K (the new default)",
+   "mode": "greedy",
+   "cells": {
+    "english 4096": {
+     "decode": 219.6,
+     "accept": 0.64,
+     "prompt": 5989.2
+    },
+    "english 32768": {
+     "decode": 204.9,
+     "accept": 0.63,
+     "prompt": 6450.6
+    },
+    "code 4096": {
+     "decode": 257.7,
+     "accept": 0.63,
+     "prompt": 6000.3
+    },
+    "code 32768": {
+     "decode": 282.8,
+     "accept": 0.69,
+     "prompt": 6595.2
+    }
+   },
+   "codes_ok": "19/20",
+   "gpu_errors": 0
+  },
+  {
+   "run": "fin-t2",
+   "side": "new",
+   "build": "upstream-1212 (Strata-rdna3 bb078137 merged)",
+   "window": "--kv-grow, window up to 256K (the new default)",
+   "mode": "temp1",
+   "cells": {
+    "english 4096": {
+     "decode": 204.0,
+     "accept": 0.61,
+     "prompt": 5994.4
+    },
+    "english 32768": {
+     "decode": 199.9,
+     "accept": 0.62,
+     "prompt": 6444.3
+    },
+    "code 4096": {
+     "decode": 246.1,
+     "accept": 0.6,
+     "prompt": 5998.5
+    },
+    "code 32768": {
+     "decode": 228.2,
+     "accept": 0.6,
+     "prompt": 6593.0
+    }
+   },
+   "codes_ok": "20/20",
+   "gpu_errors": 0
+  }
+ ],
+ "cli": {
+  "note": "q4quick code prompt, CLI, greedy, same tokens on both builds",
+  "512 tokens": {
+   "old_ms": 1626.7,
+   "new_ms": 1466.0
+  },
+  "2048 tokens": {
+   "old_ms": 5969.8,
+   "new_ms": 5811.3
+  }
+ }
+}

@@ -840,3 +840,52 @@ Measured on this card at the default tune (2,300 / 1,250 MHz, 0 mV, 294 W), `rdn
 Setup and start: `./strata-rdna3.sh q4km setup`, then `./strata-rdna3.sh q4km serve` (`rdna3/qwen4-q4km.sh`).
 The recorded rows were measured with `rdna3/xbench.py` of branch `main`; this branch's copy now builds the same prompts
 (checked by hash) after a one-line fix in `rdna3/bench.py`.
+
+## Strata-rdna3 `main` of 2026-12-12 merged; the window now grows as needed, 2026-12-12
+
+Strata-rdna3 added 49 commits after the 2026-12-08 base (5a2a4d30 -> bb078137). Merged into `main` with this repo's
+README, setup and log kept. What they add for one card: `--kv-grow` (the K/V starts small and grows on demand, up to a
+1M window), three exact speed-ups for very long contexts (a QSA prompt pre-filter, a four-lane QSA decode scorer, an
+int8 copy of the indexer keys), their own fix for the own-dispatch crash (#31: each packet's kernel arguments are read
+on their own, never the gap between argument pools), host-memory safety changes (`HSA_USERPTR_FOR_PAGED_MEM=0`,
+`HSA_SVM_FOR_PAGED_MEM=0` set by the server), DFlash2 kept with `--batch` for a request that runs alone, and
+`rdna3/doctor.py`. Conflicts: the `.github` bot files stay removed, README.md stays ours, `own_dispatch.hpp` takes
+theirs (it replaces this repo's `STRATA_OWN_DISPATCH_NOSPAN` workaround for the same bug), `tools/qwen4_split_gguf.py`
+stays ours (theirs is the same file without `--iq1s-as-iq1m`). The packs and tools did not change: the converted files
+from 2026-12-08 are used as they are.
+
+Measured on this card at the default tune (2,300 / 1,250 MHz, 0 mV, 294 W), `rdna3/xbench.py`, a fresh server for every
+run, the two builds alternating (all runs: [upstream1212-pairs.json](upstream1212-pairs.json)):
+
+| server decode tok/s | 12-08 build (main 8ddb4c9b) | 12-12 build | change |
+|---|---|---|---|
+| greedy, English 4K / 32K (3 runs each) | 218.8 / 204.8 | 220.8 / 205.7 | +0.9% / +0.5% |
+| greedy, code 4K / 32K | 257.2 / 282.7 | 258.3 / 282.1 | +0.4% / -0.2% |
+| temperature 1, English 4K / 32K (2 runs each) | 205.6 / 205.2 | 205.6 / 205.2 | 0.0% / 0.0% |
+| temperature 1, code 4K / 32K | 246.4 / 226.8 | 247.2 / 228.8 | +0.3% / +0.9% |
+| prompt reading, greedy English 4K / 32K | 5,980 / 6,475 | 5,996 / 6,468 | level |
+
+- **Same speed, same answers.** Decode and prompt reading are level (mean +0.3%, inside the noise). The CLI writes the
+  same tokens with both builds on the two q4quick prompts (hashes 5e1832ba code, 37d82bc6 prose, 512 tokens).
+- **No local fix needed any more.** Their #31 fix runs own-packet dispatch on the system ROCm 7.2.4 without
+  `STRATA_OWN_DISPATCH_NOSPAN` (5 CLI and 13 server runs of the new build, no crash, no GPU error in the kernel log). The setting is
+  gone from the launcher. It also removes a one-off 0.16 s at the start of the first answer: the CLI shows 314.8 ->
+  349.3 tok/s over 512 tokens but 343.1 -> 352.4 over 2,048 (1,626.7 -> 1,466.0 ms and 5,969.8 -> 5,811.3 ms: the
+  same 0.16 s, the same 113 / 392 draft rounds), so it is not a decode gain.
+- **`--kv-grow` costs nothing on short prompts.** With a 1M window, 4K / 32K decode is 219.7 / 205.0 English,
+  257.5 / 282.4 code (2 runs), within 0.5% of the 64K window. All 10,240 experts stay on the card (`/metrics`:
+  10,240 slots, 19,216 MiB).
+- **Long prompts are much faster than the old fixed window.** 130,560-token prompt, 3 repeats: English 138.3 -> 186.7
+  tok/s (+35%), code 184.0 -> 222.9 (+21%) against the 12-08 build at `--max-context 131072` (98.6% expert cache hits,
+  not every expert fits). With the window up to 1M: 131,072 tokens 189.8 English / 232.5 code, prompt 5,958 / 5,945
+  tok/s; 262,144 tokens 184.9 / 218.3, prompt 5,587 / 5,681 tok/s. Every hidden code was found at 128K and 256K
+  (12 of 12) except one English 130,560-token prompt (repeat 1) that misses on both builds with different replies.
+- **The new default is `--kv-grow` with a 256K window** (`rdna3/qwen4-q4km.sh`: CTX 262144, KVGROW 1). Strata-rdna3 runs
+  one card to 1M but reports a host-memory fault (`Bad page state`) on a few one-card prompts over ~500K, still open;
+  256K is the longest measured here. `CTX=1048576` goes further; `KVGROW=0 CTX=65536` is the old fixed window.
+  Recorded (results.jsonl "Strata-rdna3 q4_lite 12-12", 2 runs each): greedy 218.8 / 204.9 English, 257.6 / 282.9
+  code, prompt 5,991 / 6,453; temperature 1 203.7 / 202.2 English, 246.2 / 228.1 code.
+- **Not checked:** the Flash-Next byte identity on `main` (Flash-Next runs from `main-pre-upstream`, which this merge
+  does not touch), prompts over 256K, and a soak of hours.
+
+Charts: `main1212.py` (img/main-decode, img/main-prompt, img/main-context). Runs and logs: `~/work/rdna3/bench/up1212-ab/`.

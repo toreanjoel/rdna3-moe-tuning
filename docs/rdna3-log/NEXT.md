@@ -17,7 +17,22 @@ the correctness checks, [TABLE.md](TABLE.md) and `img/` for every result.
 Short prompts on IQ4_XS: code ~300-330 tok/s, prose ~220-225 (CLI quick test, DFlash2). Several chats at once (`--batch`,
 MTP drafts) reach ~245 tok/s in total.
 
-## Where we stopped, 2026-12-08 (branch `on-upstream` - pick up here)
+## Where we stopped, 2026-12-12 (pick up here)
+
+`main` is Strata-rdna3 `main` bb078137 (2026-12-12) with this repo's parts on top (LOG.md "Strata-rdna3 `main` of
+2026-12-12 merged"). Speed and answers are the same as the 12-08 build; the default window is now 256K with `--kv-grow`
+(short prompts at full speed, 128K prompts 21-35% faster than the old fixed window), and the own-dispatch workaround is
+gone. Start: `./strata-rdna3.sh qwen4 serve`. After pulling, rebuild: `cmake --build build-q4lite --target strata`.
+
+We will try these next:
+1. Strata 0.2.29's server fix for answers hidden in the thinking (a code fence right after the end of the thinking):
+   take it when Strata-rdna3 merges 0.2.29, or pick it from Niko1221/Strata.
+2. Prompts over 256K once Strata-rdna3 closes its one-card `Bad page state` report (their README, 2026-12-11).
+3. The Qwen4 DFlash2 checkpoint's download link for `qwen4 setup` (today it must already be in `data/models`).
+4. Re-measure the README's other rows on this base.
+5. A longer run at the default tune (stability is not proven by benchmarks).
+
+## Where we stopped, 2026-12-08 (branch `on-upstream`)
 
 The base is now Strata-rdna3 `main` (5a2a4d30) with this repo's setup, tools, log and tables on top (LOG.md "The base
 moves to Strata-rdna3's q4_lite engine"). Start: `./strata-rdna3.sh q4km setup`, then `./strata-rdna3.sh q4km serve`.

@@ -10,73 +10,104 @@ Upstream documentation - what Strata is, install, models, the app, agents, troub
 >
 > **Benchmarks:** every number this fork publishes comes from the standard benchmark package in [`benchmarks/`](benchmarks/README.md) (English and code context sweep, the official `strata_bench` with a pinned workload, the 46-prompt A/B; frozen prompts, results carry the protocol id and engine hash).
 
+> [!IMPORTANT]
+> **Exact by design: no speed bought with answer quality (Qwen4-35B-A3B).** Every expert is computed (no expert
+> skipping or rerouting), weights run at the GGUF's own precision, the K/V cache stays int8 as in upstream, and no
+> step takes a lower-precision shortcut (no int8 attention, no 4-bit V cache, no CPU re-quantization of experts).
+> Before an engine change ships it must reproduce the reference replies token for token on a 46-prompt set plus
+> long-context needle tests. Several fast engines for these cards gain part of their speed from such shortcuts; this
+> fork does not. The int8 hyper-connection switches `STRATA_GR_RDNA_Q8` / `STRATA_GR_RDNA_A8` are on by default on
+> gfx1100: on Qwen4 `Q8` reads the GGUF's own Q8_0 hyper-connection weights as stored (off: BF16 copies of them), and
+> `A8` gives those products q8_1 int8 activations, as the decode's other quantized matrices get (off: FP32 activations). Off,
+> 11 of 46 replies differ in wording (`A8=0` alone: 9 of 46). For a
+> Flash-Next pack whose hyper-connection tensors are not Q8_0 they re-quantize - set both to `0` there. The Qwen4
+> charts below (2026-12-11) are exact on one and two cards at every length, including one card above 64K.
+
+> [!TIP]
+> **Install with an AI agent, not by hand.** This fork is built from source (ROCm, rocWMMA headers, gfx1100 build flags)
+> and its speed depends on per-setup environment switches, the model/quant, context window and one- vs two-card
+> layout. A coding agent (Claude Code, Codex, Cursor, ...) does this faster and more reliably than following the steps
+> manually, and it can measure and tune the result on your own PC. Paste this into it:
+>
+> ```text
+> Install and tune Strata-rdna3 on this PC: https://github.com/nicejunjie/Strata-rdna3 . Start with rdna3/README.md:
+> it goes from a clean Linux install to a working setup (pinned versions, engine build for gfx1100 with rocWMMA,
+> ready configs in rdna3/configs/ launched with rdna3/run.py). Check my GPUs (RX 7900 XTX count), RAM and disk and
+> pick the config that fits; the full command lines are in docs/RDNA3_SETTINGS.md, model download and server details
+> in docs/AI_SETUP.md. Then measure with rdna3/bench.py against rdna3/reference.json (or the suite in benchmarks/),
+> and tune the context window and switches until my numbers match. Tell me what you changed and the final speeds.
+> ```
+
 ## RDNA3 / RX 7900 XTX fork
 
-### Qwen4-35B-A3B (UD-Q4_K_M) on one or two RX 7900 XTX, 1K to 1M tokens - 2026-12-08
+Branch: `main` is the only branch and is what the numbers were measured on. Tested build: Linux, ROCm 7.10 (TheRock
+wheels `7.10.0a20251120` in the `.venv`), gfx1100 (RX 7900 XTX), rocWMMA headers at `1ab208f4`, AVX2 or AVX-512 CPUs.
+Windows builds are community-maintained (issue #25); other RDNA3 cards and ROCm versions are untested here.
+
+### Qwen4-35B-A3B (UD-Q4_K_M) on one or two RX 7900 XTX, 1K to 1M tokens - 2026-12-11
+
+> [!NOTE]
+> **The long-context path is exact on one and two cards (`main`, 2026-12-10).** Replies are identical to the all-resident
+> path on the 46-prompt set (1 GPU and 2 GPUs, each also forced onto the streamed K/V path), needles 4/4 and long-document
+> QA 8/8. Known open issue: on a few long one-card runs (>~500K prompts) the host kernel reported a corrupted free page
+> (`Bad page state`); not reproduced since and still under investigation - on one card, prefer prompts under ~500K until
+> it is closed.
 
 <!-- Every number in this section comes from these files (localLLM production/results/):
-     qwen4-social-20261208/sweeps-max/{1gpu,tp}-{english,code}/n*-r*.json (symlinks, see merge_max.sh): 1K-≈64K cells from sweeps-b (TP,
-       release claude-20261208b-main, strata-q4lite sha256 72ca712f727a4a32) and sweeps (1 GPU, claude-20261208a-main 05c4a8251f497633:
-       b changes only a TP-pair default), 96K-≈1M cells from sweeps-long/*-{L,H,M,B} (a; every prompt there reads TP in a and b alike);
-       protocol ctxsweep-v1; charts/summary.md + source-data.csv (the chart's medians); printed by tables.py sweeps-max 20261208b-main;
-     qwen4-social-20261208/bench/bench-20261208b-main-tp + bench-20261208a-main-1gpu (strata_bench --long, stdbench-v1, nonce std1);
-     qwen4-social-20261208/sweeps-fmain + charts/before-after.csv (vs claude-20261207f-main, same night);
-     qwen4-social-20261208/maxctx/ctxab.txt + load-*/engine.log (window size vs expert slots and 46-prompt ms/window);
-     qwen4-social-20261208/tpmin/ (STRATA_TP_PREFILL_MIN A/B); rel8a-20261208/srv/abb-*, lqb-* (release b gates). -->
+     perf-20261211/sweeps-final/{1gpu,tp}-{english,code}/n*-r*.json (symlinks, see merge_final.sh and charts/NOTES.md): 1 GPU =
+       sweeps/sw-1gpu-* run with main c3869ba76 (build-q4lite md5 72f89eeb), 2 GPUs = sweeps/sw2-tp-* run with main be014fe3a
+       (md5 60c284fc: the decode-start TP hand-over counted as prompt time); configs q4ctx/cfg/{1gpu,tp}-1m-grow.json; protocol
+       ctxsweep-v1, runner of c3869ba76 (--conversation-cache-mib 0 --prompt-cache 0), 3 trials at every length;
+       tables-final.md (per-length medians with the 12-10 and 12-07 deltas), charts/summary.md + source-data.csv;
+     qwen4-social-20261210/sweeps-max (the 2026-12-10 data, baseline of charts/before-after.png). -->
 
 | Qwen4-35B-A3B UD-Q4_K_M, tokens/s | 1 GPU | 2 GPUs (tensor parallel) |
 |---|---|---|
-| Prefill 16K / ≈64K / 256K / 512K / ≈1M | 6,994 / 6,916 / 5,767 / 4,728 / 3,094 | 12,426 / 12,111 / 10,252 / 8,243 / 5,822 |
-| Time to first token, 1K / 2K / 4K prompt | 0.25 / 0.38 / 0.66 s | 0.19 / 0.27 / 0.42 s |
-| Time to first token, 256K / ≈1M prompt | 46 s / 339 s | 26 s / 180 s |
-| Decode, English prose, at 4K / ≈64K / 256K / ≈1M context | 239.5 / 227.5 / 182.9 / 131.0 | 293.7 / 297.8 / 279.2 / 180.3 |
-| Decode, Python code, at 4K / ≈64K / 256K / ≈1M context | 342.3 / 269.8 / 236.3 / 144.3 | 404.9 / 348.3 / 312.6 / 225.6 |
-| `strata_bench --long`: chat / agent-session decode | 236.0 / 227.5 | 282.4 / 296.0 |
-| `strata_bench --long`: prompt 4K / 16K / 32K | 6,084 / 6,935 / 6,986 | 9,727 / 12,150 / 12,182 |
+| Prefill 16K / ≈64K / 256K / 512K / ≈1M | 7,107 / 7,017 / 6,269 / 5,421 / 4,015 | 12,791 / 12,320 / 11,128 / 10,153 / 7,718 |
+| Time to first token, 1K / 2K / 4K prompt | 0.23 / 0.36 / 0.64 s | 0.18 / 0.25 / 0.40 s |
+| Time to first token, 256K / ≈1M prompt | 42 s / 261 s | 24 s / 136 s |
+| Decode, English prose, at 4K / ≈64K / 256K / ≈1M context | 237.3 / 225.4 / 211.6 / 180.1 | 311.1 / 303.1 / 259.3 / 206.2 |
+| Decode, Python code, at 4K / ≈64K / 256K / ≈1M context | 320.8 / 267.5 / 241.1 / 198.8 | 400.8 / 357.1 / 309.5 / 251.8 |
+
+Medians of 3 trials at every length (1K to ≈1M); prefill and time to first token are the mean of the English and code prompts
+(time to first token at 256K / ≈1M = prompt / prefill rate). 2026-12-11 `main`; charts: `docs/media/rdna3/qwen4/`.
 
 <p align="center"><img src="docs/media/rdna3/qwen4/context-sweep-combined.png" width="100%" alt="Qwen4-35B-A3B UD-Q4_K_M: prefill, English decode and code decode, 1 and 2 RX 7900 XTX, 1K to 1M input"></p>
-<p align="center"><img src="docs/media/rdna3/qwen4/before-after.png" width="100%" alt="Qwen4-35B-A3B UD-Q4_K_M: this release against the previous one, same benchmark, 1K to 64K"></p>
 
-Against the previous release (`claude-20261207f-main`, run the same night with the same benchmark, 1K to ≈64K; second chart,
-dashed), the median change over the eight lengths is: decode +2.8 % (English) / +3.0 % (code) on one GPU and +5.3 % / +5.1 % on
-two; prefill +3.7 % on one GPU (short prompts much more: 1K / 2K +61 % / +57 %, time to first token 0.39 -> 0.25 s at 1K) and on
-two +20 % / +36 % at 2K / 4K (those prompts now read tensor parallel; time to first token 0.33 -> 0.27 s and 0.58 -> 0.42 s),
-unchanged elsewhere. `strata_bench`: chat decode 229.8 -> 236.0 (1 GPU), 269.6 -> 282.4 (2 GPUs); 2-GPU 4K prompt 7,130 ->
-9,727. Replies identical to the previous release's: 36 of 48 on two GPUs (the 2K and 4K prompts, now read tensor parallel,
-change wording), 30 of 48 on one GPU (1K, 2K and ≈64K: a short prompt chunk now takes the FP16 prompt path). Where the text
-changes, draft acceptance changes with it (2-GPU code at 4K: 437 -> 405 tok/s at the same 10 ms per window; at 2K 413 -> 435).
+**Long context: one config for every length.** Qwen4 runs up to its 1,048,576-token window on one card and on two (a real
+1,048,064-token prompt, the three hidden codes returned). The configs use `--max-context 1048576 --kv-grow`: the K/V cache
+grows with the conversation instead of being allocated for the whole window at load, so short prompts keep every expert
+resident and there is no per-length setting to tune. Once the K/V no longer fits in VRAM (above ≈64K on one card) the
+full K/V lives in host RAM and each layer's part is streamed to the GPU as it is needed; the replies are identical to the
+all-resident path. Host RAM measured on 2026-12-10 (the machine has 128 GB): about 12 GiB at the peak on one card, about 57 GiB
+with two cards at 1M (each card keeps its own K/V copy), so plan RAM for two cards at long windows. The cost is decode speed: on two cards 357 tok/s at 64K ->
+252 at 1M (code), 303 -> 206 (English); on one card 268 -> 199 and 225 -> 180.
 
-**Long context: the window you configure costs expert slots.** Qwen4 runs up to its 1,048,576-token window on one card and on
-two (a real 1,048,064-token prompt, the three hidden codes returned). The K/V for the whole `--max-context` is allocated at
-load, and it takes VRAM from the expert cache. One card holds every expert (40 layers x 256 = 10,240) only up to a 64K window;
-two cards (5,120 per card) up to 512K. Measured on the 46 short prompts (decode ms per window, both cards held):
+**How it was measured.** 2026-12-11. 2 GPUs: Strata-rdna3 `main` be014fe3a (`build-q4lite/strata`); 1 GPU: `main`
+c3869ba76 (be014fe3a changes only how the two-card hand-over is timed, below). Served by `serve/` of `main`, with the run configs
+[`docs/qwen4/strata-qwen4-best-1gpu.json`](docs/qwen4/strata-qwen4-best-1gpu.json) and
+[`docs/qwen4/strata-qwen4-best-tp.json`](docs/qwen4/strata-qwen4-best-tp.json) (flags the same as the measured q4ctx configs
+`1gpu-1m-grow.json` / `tp-1m-grow.json`: `--max-context 1048576 --kv-grow`). Both cards were reserved for every run, the
+1-GPU runs included. Context sweep: the standard [`benchmarks/`](benchmarks/README.md) package (protocol `ctxsweep-v1`),
+English and code prompts at 1K - 1,048,064 tokens, 3 trials at every length (median shown, band = trial range), 256 output
+tokens, temperature 0, thinking off, **no prompt cache of any kind** (`--conversation-cache-mib 0 --prompt-cache 0`), INT8 K/V.
+All 168 requests had the exact input length; one reply ended early (a 2-card English refusal at 96K, 194 tokens; kept);
+154/168 returned all three hidden codes, the other 14 were refusals (the model declining to repeat the codes; one of them,
+1-GPU English at 96K, is counted as a retrieval error by the classifier). The 96K English dip is those refusals.
 
-| `--max-context` | 1 GPU expert slots | 1 GPU ms / window | 2 GPU expert slots per card | 2 GPU ms / window |
-|---|---|---|---|---|
-| 65,536 (the configs below) | 10,240 (all) | 9.64 | 5,120 (all) | 7.97 |
-| 270,336 | 8,879 | 12.39 (+29 %) | 5,120 (all) | 7.94 |
-| 532,480 | ~7,470 | - | 5,120 (all) | - |
-| 1,048,576 | 4,090 | 21.81 (2.3x) | 4,008 / 3,485 | 11.33 (+42 %) |
-
-So set `--max-context` to the smallest value that holds your longest conversation (and add `--vram-reserve-mib 802` at 1M,
-which the engine asks for). The chart does exactly that per length: 65,536 up to ≈64K, 270,336 for 96K - 256K, 532,480 for
-512K, 1,048,576 for ≈1M. <!-- TODO(q4ctx): replace with the single-config numbers if lazy K/V sizing lands. --> The cells that
-ran with some experts not resident (one GPU above 64K, both layouts at ≈1M) read the missing experts another way; their replies
-are not checked for bit-identity with the all-resident path. <!-- TODO(q4ctx): exactness verdict on the non-resident expert
-path (46-prompt replies at 270K / 1M windows differ from the all-resident replies: 1 GPU 34-37/46, TP at 1M 33/46). -->
-Past 256K the attention over the longer K/V shows too: decode on two cards 279 -> 233 tok/s at 512K with every expert resident.
-
-**How it was measured.** 2026-12-08, release `claude-20261208b-main` = Strata-rdna3 `main` 5e057d5dc (`strata-q4lite` sha256
-72ca712f727a4a32; 5e057d5dc = 05397852a + the q4_lite two-card default `STRATA_TP_PREFILL_MIN=1984`), served by `serve/` of
-`main` (use `main` >= 105795b58). The one-card cells and every cell above 64K ran on `claude-20261208a-main` (05397852a): b
-changes only that two-card default, and every prompt above 64K reads tensor parallel in both. Both cards were reserved for
-every run, the 1-GPU runs included. Context sweep: the standard [`benchmarks/`](benchmarks/README.md) package (protocol
-`ctxsweep-v1`), English and code prompts at 1K - 1,048,064 tokens, 3 trials per length up to 256K and 1 trial at 512K and
-≈1M (median shown, band = trial range), 256 output tokens, temperature 0, thinking off, **no prompt cache**, INT8 K/V. All
-152 requests had the exact input length; one refusal ended at 223 tokens (kept and flagged); 142/152 returned all three
-hidden codes, the other 10 were refusals (the model declining to repeat the codes; no retrieval errors). `strata_bench`:
-`tools/strata_bench.py --long` through the package (`strata-bench`, nonce `std1`, frozen agent corpus), 3 runs per item,
-medians.
+Compared with 2026-12-10 (the `before-after.png` chart, median change over all lengths): prefill +2.5 % / +2.5 % (1 / 2 GPUs,
++19 % at 512K and +33 % at ≈1M from the exact QSA pre-filter), English decode +0.4 / +0.3 %, code decode -0.8 / +1.2 %.
+The runner changed in between: the 2026-12-10 sweep left the prompt cache on, which reads every prompt in two parts (split
+at its last turn); now a prompt is read in one piece. The arithmetic order of the prompt read differs, so some greedy replies
+differ from the 12-10 ones (both exact), and with them the draft acceptance; decode tok/s at a single length moves by up to
+±10 % with the reply (e.g. 1 GPU code at 4K 345 -> 321, 2 GPUs code at 512K 280 -> 301), while the time per verify window stays
+within a few percent (it follows the window lengths the drafter proposes). A/B of the same build with both protocols: 1 GPU code 4K, prompt cache on: reply as on
+12-10, 338 tok/s; off: 301-311 tok/s, a different reply. With the prompt read in one piece, two cards moved the prompt's K/V
+to the tensor-parallel sessions at decode start and the engine counted it as decode (at ≈1M: 1.6 s, decode 98 instead of
+252 tok/s); since be014fe3a it counts as prompt time, as it always did with the prompt cache on (it comes before the first
+token either way): the time to the first token the client measures is unchanged (≈1M: 136.3 / 135.7 s
+before, 136.1 / 136.2 s after, English / code) and the prefill rate at 192K and above now includes the move (≈1M: about
+-1 %). This changes how the time is counted, not how fast anything runs.
 
 **What makes it fast** (each change was measured on its own, A/B against the build before it):
 - **DFlash2 speculative decoding:** a 5-layer Q8_0 block drafter drafts 8 tokens from the target's block-input taps; the
@@ -89,6 +120,34 @@ medians.
   issue every weight load before the first dot product.
 - **Own-packet dispatch:** the verify window and the drafter round are replayed from AQL packets the engine writes into
   the stream's own queue instead of `hipGraphLaunch`; the few kernels that need it take the memory acquire themselves.
+- **Exact pre-filter for QSA block selection (long prompts):** a cheap FP16 one-product WMMA score with a proven error
+  bound discards blocks that cannot reach the top-k; only the remaining candidates are rescored with the production
+  scorer's arithmetic and the same top-k rule, so the selected blocks are unchanged (verified bit-identical: recorded
+  batches, 46-prompt set, needles and 16 long-context replies on 1 and 2 cards). Prefill +4 % at 192K, +19 % at 512K,
+  +33 % at 1M (calls of 20,480+ indexer blocks; `STRATA_QSA_PREFILTER=0` turns it off).
+- **QSA decode scorer, four lanes per key block (long contexts):** at decode every QSA layer scores all indexer blocks of
+  the context for each row of the verify window. A wave now scores 8 blocks with 4 lanes each, in the same reduction
+  order as the one-block-per-wave kernel it replaces, so the scores are bit-identical (1,776 harness cases, the window
+  logits of a whole ≈1M run, 46-prompt set, needles and long-context replies on 1 and 2 cards). Scorer at ≈1M, 5 rows:
+  457 -> 217 µs per layer; decode A/B: code at ≈1M +9 to +11 % on one and two cards, English at ≈1M +2 / +4 %, 256K +2 to
+  +3 %, 32K and below unchanged (`STRATA_QSA_QUAD=0` turns it off). Added after the 2026-12-11 sweep above.
+- **QSA decode selection through an int8 copy of the indexer keys (long contexts):** past 96K cells each QSA layer also
+  keeps an int8 copy of its indexer keys (144 B per key block, ~36 MiB a layer at ≈1M, grown with the K/V). A window
+  bounds every block's score from that copy, with a proven error bound, against a lower bound of the top-k threshold
+  taken from the previous window's candidates; only the blocks that can still reach the top-k are scored again with the
+  scorer's own arithmetic, and the top-k rule runs on those. So the selected blocks are the same (harness: every window
+  identical on synthetic 1M contexts and on recorded keys; 46-prompt set, needles and long-context replies on 1 and 2
+  cards). Selection at ≈1M: 2.9 -> 1.9 ms per window (all QSA layers, profiled). Decode A/B at ≈1M, two cards: code
+  +9.5 %, English +10.4 % (3 pairs each); one card: code +2 %, English +5 % (the copy takes ~180 expert slots there);
+  256K: two cards +1.5 %, one card unchanged (`STRATA_QSA_DPF=0` turns it off and frees the copy). Added after the
+  2026-12-11 sweep above.
+- **Fix, two cards: decode exchange inbox race (2026-12-12):** the cards exchanged partial sums through two inbox
+  slots used in turn. A send-only exchange does not wait for the peer, so after two of them a card could write the slot
+  the peer was still reading. It showed as rare greedy-reply changes on two cards when one card ran late (host memory
+  under load); with a delay injected before card 1's reads (test build), 2 slots changed every reply and 4 slots
+  changed none. The exchange now rotates through 4 slots, and building a decode window aborts if a run of send-only
+  exchanges could ever reach a slot still being read. No speed change; one-card runs and Qwen3.8-Flash-Next builds are
+  unchanged.
 - **Prompt path:** thin GEMMs moved from hipBLASLt to WMMA kernels, paired prompt attention, io_uring reads of the PLE
   table for new prompts, a fixed HIP queue order, two cards read every prompt of 2,048+ tokens tensor parallel, and on
   one card every prompt chunk streams (no CPU share).
@@ -107,16 +166,23 @@ between the layer-split and the tensor-parallel prompt path (2K and 4K prompts o
   `cmake -S . -B build-q4lite -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTRATA_GEOMETRY=q4_lite -DSTRATA_ENABLE_HIP=ON
   -DSTRATA_PREFILL_MMQ=ON -DSTRATA_MMQ_KQUANTS=ON -DSTRATA_NATIVE_EXPERTS=ON -DCMAKE_HIP_ARCHITECTURES=gfx1100 ...`
   (the rest of the flags as below), then `cmake --build build-q4lite --target strata`.
-- Run configs: [`docs/qwen4/strata-qwen4-best-1gpu.json`](docs/qwen4/strata-qwen4-best-1gpu.json) (`--prefill 8192`) and
+- Run configs: [`docs/qwen4/strata-qwen4-best-1gpu.json`](docs/qwen4/strata-qwen4-best-1gpu.json) (`--prefill 8192`, `--max-context 1048576 --kv-grow`) and
   [`docs/qwen4/strata-qwen4-best-tp.json`](docs/qwen4/strata-qwen4-best-tp.json) (`--tensor-parallel 2`,
-  `--prefill 16384`, `GPU_MAX_HW_QUEUES=8`); both draft with DFlash2 (`--spec 8 --draft-conf 0.35`, block-input taps).
-  Paths are the maintainer's (models under `/models/qwen4-35b-a3b`): the trunk GGUF and expert pack made with upstream
-  Strata's Qwen4 steps (`qwen4_split_gguf.py`, `tools/iq_pack.py`, `tools/make_profile.py`), the drafter packed from the
+  `--prefill 16384`, `--max-context 1048576 --kv-grow`, `GPU_MAX_HW_QUEUES=8`); both draft with DFlash2 (`--spec 8 --draft-conf 0.35`, block-input taps).
+  Paths are the maintainer's (models under `/models/qwen4-35b-a3b`). The published GGUF is llama.cpp's layout (merged
+  `attn_qkv_gate` / `ssm_beta_alpha` / `hc_*_down_inject`, the MTP block in the trunk); make the trunk GGUF once with
+  `python tools/qwen4_split_gguf.py --gguf Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf --out qwen4-35b-a3b-trunk40.gguf`
+  (byte-exact row slices, no re-quantization; `--ple-gguf` stays on the original shard), then the expert pack and
+  profile with `tools/iq_pack.py` and `tools/make_profile.py`; the drafter packed from the
   Qwen4-35B-A3B DFlash2 checkpoint with `tools/dflash2_pack.py`, and `draft_vocab_full.bin` = the identity map of all
   248,320 token ids (int32).
-- Long context: copy a config and raise `--max-context` (the values above; at 1,048,576 also `--vram-reserve-mib 802`), then
-  sweep the long lengths with `--lengths 98304,131072,196608,262144` (3 trials) or `--lengths 524288,1048064 --repeats 1
-  --rotate-repeats` (the frozen prompts are in `benchmarks/prompts/Qwen4`).
+- Long context: the same configs cover every length (`--max-context 1048576 --kv-grow`); sweep the long lengths with
+  `--lengths 98304,131072,196608,262144` (3 trials) or `--lengths 524288,1048064 --repeats 1 --rotate-repeats` (the frozen
+  prompts are in `benchmarks/prompts/Qwen4`).
+- Slower than the charts? `python3 rdna3/doctor.py --config <your config> --log <engine log>` checks the usual causes
+  (experts not all in VRAM, model files larger than RAM, a hipBLASLt table rejected for its version, PCIe link and probe,
+  the VRAM reserve) without starting anything. On one card the engine also warns at startup when the expert cache holds
+  fewer than all 10,240 experts.
 - Benchmarks (from the repo root, `benchmarks/` on `PYTHONPATH`):
 
 ```bash
@@ -272,7 +338,7 @@ environment always wins). The table applies to gfx1100 only.
 - MTP speculative decoding (the draft head itself is upstream): draft depth and floor chosen by measurement
   (`--spec 4 --spec-min-p 0.5`), fused draft-step kernels and adaptive expert-cache swaps every window.
 - Decode kernels: RDNA hyper-connection reads (int8 / int8-activation, fused down+up with a grid barrier); multi-column
-  Q4_K/Q5_K/Q6_K/IQ4_XS GEMVs; fused router publish, fused waits and CPU-row combine; a register top-k for QSA at 262K
+  Q4_K/Q5_K/Q6_K/IQ4_XS GEMVs; fused router publish, fused waits and CPU-row combine; a register top-k for QSA at 256K
   capacity, split across many CTAs past 96K; `--pcie-frac 0`.
 - Prefill kernels: matrix-core (WMMA) prompt attention and QSA selection (imported from
   [xyzzing/Strata](https://github.com/xyzzing/Strata)); the chunked GDN recurrence on FP16 matrix cores; FP16 pair
@@ -284,7 +350,7 @@ environment always wins). The table applies to gfx1100 only.
   instead of 98 + 91 W.
 - CPU: IQ AVX-512 init stays safe on AVX2-only hosts (PR #1).
 - Fixes: MTP top-2 accounting, a one-token-window commit, a host deadlock in fused prefill batches, a graph-capture
-  failure on the first decode past 98K on the Q4 layer split, a GPU fault at engine exit.
+  failure on the first decode past 96K on the Q4 layer split, a GPU fault at engine exit.
 
 **Reproduce it:** [`rdna3/README.md`](rdna3/README.md) goes from a clean Linux install to the six setups: pinned
 toolchain (`./setup.sh --build` installs ROCm, rocWMMA and llama.cpp at fixed versions and compiles the engine with

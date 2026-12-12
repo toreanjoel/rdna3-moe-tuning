@@ -4,15 +4,18 @@
 # setup, once (24 GB download; the 11.5 GB n-gram table is shared with UD-IQ4_XS when that is already there): the Unsloth
 # UD-Q4_K_M GGUF, its 40-layer trunk view (tools/qwen4_split_gguf.py, from Strata), the pack, the all-experts profile,
 # the DFlash2 drafter pack and its full draft vocabulary, and the q4_lite engine.  Idempotent.
-# Env: D (data folder: models/ packs/), U (converted files, default $D/up1208), EXE, PORT, CTX (default 65536: every expert
-# stays on the card), OWN (1 = own-packet dispatch with per-kernel argument copies, 0 = hipGraphLaunch), PY (python with the
+# Env: D (data folder: models/ packs/), U (converted files, default $D/up1208), EXE, PORT, CTX (the window, default 262144),
+# KVGROW (default 1 = --kv-grow: the K/V starts small and grows on demand up to CTX, so every expert stays on the card and
+# short prompts run at full speed; measured here to 256K. Strata-rdna3 runs one card to 1048576 but reports a host-memory
+# fault on a few one-card prompts over ~500K, so the default stops at 256K. KVGROW=0 CTX=65536 is the fixed 64K window),
+# OWN (1 = own-packet dispatch, 0 = hipGraphLaunch), PY (python with the
 # server's packages and numpy), GGUF_PY (llama.cpp's gguf-py, v1.1.1 or newer), DF2_URL (folder URL holding the Qwen4
 # DFlash2 model.safetensors and config.json, when they are not already in $D/models/Qwen4-35B-A3B/dflash2), ROCWMMA
 # (rocWMMA's library/include), TUNER (a script run as `$TUNER tune` before the server starts, e.g. the power-cap launcher).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 D=${D:-$HOME/work/rdna3/data}; U=${U:-$D/up1208}; M=$D/models/Qwen4-35B-A3B
-EXE=${EXE:-$HERE/build-q4lite/strata}; PORT=${PORT:-8080}; CTX=${CTX:-65536}; OWN=${OWN:-1}
+EXE=${EXE:-$HERE/build-q4lite/strata}; PORT=${PORT:-8080}; CTX=${CTX:-262144}; KVGROW=${KVGROW:-1}; OWN=${OWN:-1}
 PY=${PY:-python3}; LOGS=${LOGS:-$HERE/logs}; CFG=$LOGS/qwen4-q4km-$PORT.json
 PLE=$M/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf     # the n-gram table: the same bytes in every Unsloth quant
 [ -s "$PLE" ] || PLE=$M/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf
@@ -53,7 +56,7 @@ setup() {
 
 config() {
   mkdir -p "$LOGS"
-  PLE="$PLE" PROFILE="$PROFILE" U="$U" EXE="$EXE" PORT="$PORT" OWN="$OWN" CTX="$CTX" "$PY" - "$HERE/docs/qwen4/strata-qwen4-best-1gpu.json" "$CFG" <<'PYEOF'
+  PLE="$PLE" PROFILE="$PROFILE" U="$U" EXE="$EXE" PORT="$PORT" OWN="$OWN" CTX="$CTX" KVGROW="$KVGROW" "$PY" - "$HERE/docs/qwen4/strata-qwen4-best-1gpu.json" "$CFG" <<'PYEOF'
 import json, os, sys
 E = os.environ
 s = open(sys.argv[1]).read()
@@ -62,8 +65,12 @@ s = s.replace("/models/qwen4-35b-a3b/expert-profile.bin", E["PROFILE"]).replace(
 c = json.loads(s)
 c["exe"] = E["EXE"]; c["port"] = int(E["PORT"]); c["model_name"] = "qwen4-35b-a3b"
 c["backend"] = "hip"   # AMD card: the monitor's GPU readings come from the amdgpu sysfs files (without it the server looks for NVIDIA's NVML and shows none)
-c["env"] = {"STRATA_NO_ARENA_THP": "1", **({"STRATA_OWN_DISPATCH_NOSPAN": "1"} if E["OWN"] == "1" else {"STRATA_OWN_DISPATCH": "0"})}
+c["env"] = {"STRATA_NO_ARENA_THP": "1", **({} if E["OWN"] == "1" else {"STRATA_OWN_DISPATCH": "0"})}
 a = c["args"]; a[a.index("--max-context") + 1] = E["CTX"]
+if E["KVGROW"] != "1" and "--kv-grow" in a:
+    a.remove("--kv-grow")
+elif E["KVGROW"] == "1" and "--kv-grow" not in a:
+    a.append("--kv-grow")
 json.dump(c, open(sys.argv[2], "w"), indent=1)
 PYEOF
   echo "$CFG"
