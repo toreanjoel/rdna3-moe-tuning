@@ -1128,6 +1128,13 @@ class OutputParser:
         before = self.buf[i - 1] if i else self.line[-1:]
         if before not in ('"', "'", "`"):
             return False
+        if before == "`":
+            # Niko1221/Strata a16119dac: three backticks or more right before the tag are a code fence the model closed (a draft
+            # block in the thinking, the fence, the tag and the answer in one piece: "```</think>```python ..."), not an inline
+            # quote of the tag.  An inline quote is one or two backticks; taking the fence for one made the answer reasoning.
+            head = self.line + self.buf[:i]
+            if len(head) - len(head.rstrip("`")) >= 3:
+                return False
         after = self.buf[i + len(THINK_END):]
         if not after:
             return None

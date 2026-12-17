@@ -8,7 +8,9 @@
 # KVGROW (default 1 = --kv-grow: the K/V starts small and grows on demand up to CTX, so every expert stays on the card and
 # short prompts run at full speed; measured here to 256K. Strata-rdna3 runs one card to 1048576 but reports a host-memory
 # fault on a few one-card prompts over ~500K, so the default stops at 256K. KVGROW=0 CTX=65536 is the fixed 64K window),
-# OWN (1 = own-packet dispatch, 0 = hipGraphLaunch), PY (python with the
+# OWN (1 = own-packet dispatch, 0 = hipGraphLaunch), PLEIO (where the 11.5 GB n-gram table is read from each round: ram (default,
+# locks it in RAM: +4-6% decode measured 2026-12-17, same tokens) or direct (the SSD, frees the RAM)), XENV (extra engine env,
+# "K=V K2=V2"), PY (python with the
 # server's packages and numpy), GGUF_PY (llama.cpp's gguf-py, v1.1.1 or newer), DF2_URL (folder URL holding the Qwen4
 # DFlash2 model.safetensors and config.json, when they are not already in $D/models/Qwen4-35B-A3B/dflash2), ROCWMMA
 # (rocWMMA's library/include), TUNER (a script run as `$TUNER tune` before the server starts, e.g. the power-cap launcher).
@@ -16,6 +18,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 D=${D:-$HOME/work/rdna3/data}; U=${U:-$D/up1208}; M=$D/models/Qwen4-35B-A3B
 EXE=${EXE:-$HERE/build-q4lite/strata}; PORT=${PORT:-8080}; CTX=${CTX:-262144}; KVGROW=${KVGROW:-1}; OWN=${OWN:-1}
+PLEIO=${PLEIO:-ram}; XENV=${XENV:-}
 PY=${PY:-python3}; LOGS=${LOGS:-$HERE/logs}; CFG=$LOGS/qwen4-q4km-$PORT.json
 PLE=$M/UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf     # the n-gram table: the same bytes in every Unsloth quant
 [ -s "$PLE" ] || PLE=$M/UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf
@@ -56,7 +59,7 @@ setup() {
 
 config() {
   mkdir -p "$LOGS"
-  PLE="$PLE" PROFILE="$PROFILE" U="$U" EXE="$EXE" PORT="$PORT" OWN="$OWN" CTX="$CTX" KVGROW="$KVGROW" "$PY" - "$HERE/docs/qwen4/strata-qwen4-best-1gpu.json" "$CFG" <<'PYEOF'
+  PLE="$PLE" PROFILE="$PROFILE" U="$U" EXE="$EXE" PORT="$PORT" OWN="$OWN" CTX="$CTX" KVGROW="$KVGROW" PLEIO="$PLEIO" XENV="$XENV" "$PY" - "$HERE/docs/qwen4/strata-qwen4-best-1gpu.json" "$CFG" <<'PYEOF'
 import json, os, sys
 E = os.environ
 s = open(sys.argv[1]).read()
@@ -65,8 +68,14 @@ s = s.replace("/models/qwen4-35b-a3b/expert-profile.bin", E["PROFILE"]).replace(
 c = json.loads(s)
 c["exe"] = E["EXE"]; c["port"] = int(E["PORT"]); c["model_name"] = "qwen4-35b-a3b"
 c["backend"] = "hip"   # AMD card: the monitor's GPU readings come from the amdgpu sysfs files (without it the server looks for NVIDIA's NVML and shows none)
-c["env"] = {"STRATA_NO_ARENA_THP": "1", **({} if E["OWN"] == "1" else {"STRATA_OWN_DISPATCH": "0"})}
+# ROCR_VISIBLE_DEVICES=0: the 7900 XTX only, never the Ryzen's iGPU, however the server is started (it came only from ~/.bashrc)
+c["env"] = {"STRATA_NO_ARENA_THP": "1", "ROCR_VISIBLE_DEVICES": "0", **({} if E["OWN"] == "1" else {"STRATA_OWN_DISPATCH": "0"})}
+c["env"].update(kv.split("=", 1) for kv in E["XENV"].split() if "=" in kv)
 a = c["args"]; a[a.index("--max-context") + 1] = E["CTX"]
+if "--ple-io" in a:
+    a[a.index("--ple-io") + 1] = E["PLEIO"]
+elif E["PLEIO"]:
+    a += ["--ple-io", E["PLEIO"]]
 if E["KVGROW"] != "1" and "--kv-grow" in a:
     a.remove("--kv-grow")
 elif E["KVGROW"] == "1" and "--kv-grow" not in a:
