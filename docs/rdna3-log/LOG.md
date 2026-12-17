@@ -892,3 +892,61 @@ run, the two builds alternating (all runs: [upstream1212-pairs.json](upstream121
   does not touch), prompts over 256K, and a soak of hours.
 
 Charts: `main1212.py` (img/main-decode, img/main-prompt, img/main-context). Runs and logs: `~/work/rdna3/bench/up1212-ab/`.
+
+## The n-gram table back in RAM, Strata-rdna3 of 2026-12-16 merged, the code-fence fix, 2026-12-17
+
+**Strata-rdna3 b69cf817** (35 commits after bb078137: UD-Q8_K_XL / UD-Q6_K_XL / Q8_0 support, two-card batching,
+prompt set v2, the shared-expert gate/up as one launch per 8 rows, exact across window sizes) merged on branch
+`upstream-1216`; only README.md conflicted (kept ours). Measured 2026-12-16 against main (fresh servers, alternating,
+default tune): greedy English 219.1 / 205.2 -> 219.2 / 205.1, code 255.8 / 282.4 -> 256.3 / 286.5 (2 runs each);
+temperature 1 level within one run's noise; CLI code 313.8 / 317.4 -> 323.1 / 327.1, prose level, the same tokens.
+Same day, same binary: core 2,945 MHz (stock) instead of 2,300 gave +6% on the server and +8% on the CLI, the same
+tokens, about 10 minutes, no GPU error. The default stays 2,300 MHz (the owner's choice, heat and coil whine).
+
+**Where a round goes** (CLI, fixed windows `--spec T --draft-conf 0`, T = window rows, 512 greedy tokens): 9.22 ms
+at 2 rows to 16.48 ms at ~7.8 rows; DFlash2 drafting a flat 1.68-1.70 ms; so ~5.0 ms of fixed verify + ~1.25 ms a
+row, with a 1.7 ms step from 4 to 5 rows. On the server English gets ~2.4 tokens a round in ~11.5 ms, code ~3.9 in
+~14 ms (`/metrics` per request), only ~0.5-1.4 ms slower than a CLI round of the same rows (longer context, the
+adaptive cut). Full tables: `research_notes/Qwen4 400 toks on 7900 XTX/local_measurements.md` (outside the repo).
+
+**Settings the move to q4_lite had left behind** (CLI on the 12-16 build, code + prose, two alternating rounds, every
+run the same tokens, hashes 5e1832ba / 37d82bc6; all runs: [upstream1217-pairs.json](upstream1217-pairs.json)):
+
+| CLI decode tok/s (code / prose) | round 1 | round 2 | vs the base | decision |
+|---|---|---|---|---|
+| base (the server's settings: the n-gram table read from the SSD) | 320.0 / 257.1 | 324.4 / 255.3 | - | - |
+| **`--ple-io ram`** (the 11.5 GB n-gram table locked in RAM) | 339.3 / 267.2 | 341.2 / 267.0 | **+5-6% / +4-5%** | **adopted** |
+| `STRATA_DF_PLE=1 STRATA_PLE_BATCH=1` (a window's PLE steps in one pass) | 323.4 / 257.9 | 320.6 / 258.8 | level | not adopted |
+| `STRATA_DF2_HEAD_ROWS=131072` (draft head prefix 131K, default 200K) | 328.0 / 255.0 | 327.9 / 255.8 | +1-2.5% / level | not adopted (code only; prose falls back to the whole head) |
+| 65K draft vocabulary (`data/mtp/draft_vocab_v1.bin`) | 326.3 / 243.8 | 326.6 / 243.3 | +1-2% / -5% | rejected: drafting 1.69 -> 1.30 ms, but prose tokens a round 2.96 -> 2.72 |
+
+- **Why the table matters on q4_lite:** the verify window's host time (gathering the window's n-gram rows before
+  layer 1) was 0.62-0.88 ms a round from the SSD and is 0.07-0.10 ms from RAM. The old engine had `--ple-io ram` in
+  its config (+0.6..1.5% there, 2026-12-05); `docs/qwen4/strata-qwen4-best-1gpu.json` has no `--ple-io`, so the
+  q4_lite server read the SSD every round. DFlash2's wider windows made the wait bigger.
+- **Server**, fresh server per run, alternating, 5 repeats, 2 runs each side, old = main 5fb6e1e5 as served,
+  new = `upstream-1216` + `--ple-io ram` + the fence fix:
+
+| server tok/s, 4K / 32K | old | new | change |
+|---|---|---|---|
+| greedy, English | 219.3 / 204.7 | 227.1 / 211.6 | +3.6% / +3.4% |
+| greedy, code | 256.5 / 282.8 | 263.6 / 290.5 | +2.7% / +2.7% |
+| temperature 1, English | 203.3 / 202.5 | 212.9 / 212.5 | +4.7% / +4.9% |
+| temperature 1, code | 246.5 / 227.4 | 256.1 / 235.9 | +3.9% / +3.7% |
+| prompt reading, greedy English | 6,011 / 6,471 | 5,727 / 6,393 | -4.7% / -1.2% |
+
+  Every run: no GPU error, the codes found as before (19/20 greedy: the one refusal; 20/20 at temperature 1).
+  Recorded: results.jsonl "Strata-rdna3 q4_lite 12-17" (one run each mode; the other run agreed within 0.2 tok/s).
+- **The code-fence fix** (from Niko1221/Strata a16119dac): `serve/frontend.py` took `</think>` written straight after
+  a closing code fence ("```</think>```python ...") for a quoted tag, so the answer stayed in the reasoning and the
+  reply was empty. Three backticks or more before the tag now end the thinking. The new test
+  `serve/test_parser_think_end_fence.py` fails before and passes after; the whole server suite gives the same result
+  with and without it (1 failure, already there before the change, 15 skipped).
+- `rdna3/qwen4-q4km.sh`: `PLEIO` (default `ram`; `direct` frees the 11.5 GB), `XENV` (extra engine env), and
+  `ROCR_VISIBLE_DEVICES=0` in the engine env (it came only from `~/.bashrc`, so a server started another way also
+  saw the Ryzen's iGPU).
+- **Not checked:** a soak of hours; prompts over 32K with the table in RAM; the Flash-Next byte identity (Flash-Next
+  runs from `main-pre-upstream`).
+
+Charts: `main1217.py` (img/main-decode, img/main-prompt, img/main1217-ab). Runs and logs:
+`~/work/rdna3/bench/up1216-ab/` (12-16) and `~/work/rdna3/bench/fast1216/` (12-17).

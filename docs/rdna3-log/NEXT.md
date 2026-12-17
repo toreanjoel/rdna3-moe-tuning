@@ -17,7 +17,27 @@ the correctness checks, [TABLE.md](TABLE.md) and `img/` for every result.
 Short prompts on IQ4_XS: code ~300-330 tok/s, prose ~220-225 (CLI quick test, DFlash2). Several chats at once (`--batch`,
 MTP drafts) reach ~245 tok/s in total.
 
-## Where we stopped, 2026-12-12 (pick up here)
+## Where we stopped, 2026-12-17 (pick up here)
+
+`main` is Strata-rdna3 `main` b69cf817 (2026-12-16) with this repo's parts on top, the n-gram table in RAM by default
+(`--ple-io ram`: +3-5% server decode, the same answers) and the code-fence fix for empty replies (LOG.md "The n-gram
+table back in RAM ..."). Server, greedy: 227 / 212 English, 264 / 290 code; temperature 1: 213 / 212, 256 / 236.
+Start: `./strata-rdna3.sh qwen4 serve` (`PLEIO=direct` frees the 11.5 GB of RAM). After pulling, rebuild:
+`cmake --build build-q4lite --target strata`. Plans and their evidence: `~/work/rdna3/reports/Qwen4 whole setup tuned
+for 7900 XTX.md` (outside the repo).
+
+We will try these next:
+1. Strata-rdna3 #35 (a crash saving a parked conversation past 65,536 cells, one gfx1100, `--kv-grow`): reproduce it
+   with a long chat then a short side request; until it is fixed, keep the conversation cache at its default.
+2. Thinking volume for agent work: a server-wide thinking budget (16-32K), effort "high" not "xhigh", the loop stop.
+3. Drafter: lixius/Strata-rdna3's 3-tier draft head and fused drafter kernels (drafting 1.92 -> 1.60 ms on a gfx1100);
+   `STRATA_DF2_TIMING=1` first, to see how much of the 1.7 ms is host time.
+4. The 4 -> 5 row step (+1.7 ms, the others ~1.1): `GRP_NC = 4` in the grouped expert kernels, a per-stage profile
+   (`STRATA_VERIFY_PROFILE=1`) at 4 and 5 rows.
+5. The dari-ai agent drafter (more tokens a round on tool turns), replayed at greedy and temperature 1.
+6. A longer run at the default tune (stability is not proven by benchmarks).
+
+## Where we stopped, 2026-12-12
 
 `main` is Strata-rdna3 `main` bb078137 (2026-12-12) with this repo's parts on top (LOG.md "Strata-rdna3 `main` of
 2026-12-12 merged"). Speed and answers are the same as the 12-08 build; the default window is now 256K with `--kv-grow`

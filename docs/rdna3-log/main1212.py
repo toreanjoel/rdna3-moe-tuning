@@ -1,4 +1,4 @@
-"""docs/rdna3-log/main1212.py - the README's headline charts since 2026-12-12 (img/main-decode-*, img/main-prompt-*,
+"""docs/rdna3-log/main1212.py - superseded for img/main-decode-* and img/main-prompt-* by main1217.py (2026-12-17); still draws img/main-context-*. Was: the README's headline charts since 2026-12-12 (img/main-decode-*, img/main-prompt-*,
 img/main-context-*). Replaces main1208.py's numbers for main.
 Numbers: results.jsonl "Strata-rdna3 q4_lite 12-12, UD-Q4_K_M (greedy)" (two 5-repeat runs, mean), the long-prompt runs
 and the 12-08 build's runs in upstream1212-pairs.json (LOG.md, 2026-12-12), and the llama.cpp + MTP rows of the README

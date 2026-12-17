@@ -1,0 +1,396 @@
+{
+ "date": "2026-12-17",
+ "card": "one RX 7900 XTX, core <= 2,300 MHz, VRAM 1,250 MHz, 0 mV, 294 W cap",
+ "method": "server: rdna3/xbench.py, fresh server per run, alternating old/new, 5 repeats, 256 output tokens, 4K / 32K prompts; temp 1 = 1.0 / 0.95 / 20. CLI: q4quick code + prose prompts, 512 greedy tokens, two alternating rounds; hash = md5 of the output tokens (5e1832ba code, 37d82bc6 prose in every run).",
+ "runs": [
+  {
+   "run": "g1-old",
+   "side": "old",
+   "mode": "greedy",
+   "build": "main 5fb6e1e5 (Strata-rdna3 bb078137), PLE table read from the SSD",
+   "cells": {
+    "english 4096": {
+     "decode": 219.4,
+     "accept": 0.64,
+     "prompt": 6020.0
+    },
+    "english 32768": {
+     "decode": 204.8,
+     "accept": 0.63,
+     "prompt": 6474.9
+    },
+    "code 4096": {
+     "decode": 255.2,
+     "accept": 0.63,
+     "prompt": 6037.4
+    },
+    "code 32768": {
+     "decode": 282.4,
+     "accept": 0.69,
+     "prompt": 6610.3
+    }
+   },
+   "codes_ok": "19/20",
+   "gpu_errors": 0
+  },
+  {
+   "run": "g1-new",
+   "side": "new",
+   "mode": "greedy",
+   "build": "upstream-1216 59c530a5 (Strata-rdna3 b69cf817) + --ple-io ram + the code-fence fix",
+   "cells": {
+    "english 4096": {
+     "decode": 227.1,
+     "accept": 0.64,
+     "prompt": 5723.1
+    },
+    "english 32768": {
+     "decode": 211.5,
+     "accept": 0.63,
+     "prompt": 6386.2
+    },
+    "code 4096": {
+     "decode": 263.6,
+     "accept": 0.63,
+     "prompt": 5755.8
+    },
+    "code 32768": {
+     "decode": 290.6,
+     "accept": 0.69,
+     "prompt": 6514.5
+    }
+   },
+   "codes_ok": "19/20",
+   "gpu_errors": 0
+  },
+  {
+   "run": "g2-old",
+   "side": "old",
+   "mode": "greedy",
+   "build": "main 5fb6e1e5 (Strata-rdna3 bb078137), PLE table read from the SSD",
+   "cells": {
+    "english 4096": {
+     "decode": 219.1,
+     "accept": 0.64,
+     "prompt": 6002.3
+    },
+    "english 32768": {
+     "decode": 204.5,
+     "accept": 0.63,
+     "prompt": 6467.2
+    },
+    "code 4096": {
+     "decode": 257.8,
+     "accept": 0.63,
+     "prompt": 6001.2
+    },
+    "code 32768": {
+     "decode": 283.1,
+     "accept": 0.69,
+     "prompt": 6576.5
+    }
+   },
+   "codes_ok": "19/20",
+   "gpu_errors": 0
+  },
+  {
+   "run": "g2-new",
+   "side": "new",
+   "mode": "greedy",
+   "build": "upstream-1216 59c530a5 (Strata-rdna3 b69cf817) + --ple-io ram + the code-fence fix",
+   "cells": {
+    "english 4096": {
+     "decode": 227.0,
+     "accept": 0.64,
+     "prompt": 5730.3
+    },
+    "english 32768": {
+     "decode": 211.6,
+     "accept": 0.63,
+     "prompt": 6400.1
+    },
+    "code 4096": {
+     "decode": 263.5,
+     "accept": 0.63,
+     "prompt": 5732.5
+    },
+    "code 32768": {
+     "decode": 290.4,
+     "accept": 0.69,
+     "prompt": 6515.4
+    }
+   },
+   "codes_ok": "19/20",
+   "gpu_errors": 0
+  },
+  {
+   "run": "t1-old",
+   "side": "old",
+   "mode": "temp1",
+   "build": "main 5fb6e1e5 (Strata-rdna3 bb078137), PLE table read from the SSD",
+   "cells": {
+    "english 4096": {
+     "decode": 202.1,
+     "accept": 0.61,
+     "prompt": 5967.4
+    },
+    "english 32768": {
+     "decode": 203.9,
+     "accept": 0.62,
+     "prompt": 6463.4
+    },
+    "code 4096": {
+     "decode": 246.7,
+     "accept": 0.6,
+     "prompt": 5998.5
+    },
+    "code 32768": {
+     "decode": 228.2,
+     "accept": 0.6,
+     "prompt": 6580.5
+    }
+   },
+   "codes_ok": "20/20",
+   "gpu_errors": 0
+  },
+  {
+   "run": "t1-new",
+   "side": "new",
+   "mode": "temp1",
+   "build": "upstream-1216 59c530a5 (Strata-rdna3 b69cf817) + --ple-io ram + the code-fence fix",
+   "cells": {
+    "english 4096": {
+     "decode": 212.9,
+     "accept": 0.61,
+     "prompt": 5695.2
+    },
+    "english 32768": {
+     "decode": 212.5,
+     "accept": 0.62,
+     "prompt": 6393.6
+    },
+    "code 4096": {
+     "decode": 256.2,
+     "accept": 0.6,
+     "prompt": 5739.7
+    },
+    "code 32768": {
+     "decode": 235.8,
+     "accept": 0.6,
+     "prompt": 6531.3
+    }
+   },
+   "codes_ok": "20/20",
+   "gpu_errors": 0
+  },
+  {
+   "run": "t2-old",
+   "side": "old",
+   "mode": "temp1",
+   "build": "main 5fb6e1e5 (Strata-rdna3 bb078137), PLE table read from the SSD",
+   "cells": {
+    "english 4096": {
+     "decode": 204.5,
+     "accept": 0.61,
+     "prompt": 5986.6
+    },
+    "english 32768": {
+     "decode": 201.0,
+     "accept": 0.62,
+     "prompt": 6456.2
+    },
+    "code 4096": {
+     "decode": 246.3,
+     "accept": 0.6,
+     "prompt": 5995.0
+    },
+    "code 32768": {
+     "decode": 226.6,
+     "accept": 0.6,
+     "prompt": 6580.9
+    }
+   },
+   "codes_ok": "20/20",
+   "gpu_errors": 0
+  },
+  {
+   "run": "t2-new",
+   "side": "new",
+   "mode": "temp1",
+   "build": "upstream-1216 59c530a5 (Strata-rdna3 b69cf817) + --ple-io ram + the code-fence fix",
+   "cells": {
+    "english 4096": {
+     "decode": 212.9,
+     "accept": 0.61,
+     "prompt": 5719.9
+    },
+    "english 32768": {
+     "decode": 212.4,
+     "accept": 0.62,
+     "prompt": 6396.0
+    },
+    "code 4096": {
+     "decode": 256.0,
+     "accept": 0.6,
+     "prompt": 5730.9
+    },
+    "code 32768": {
+     "decode": 236.0,
+     "accept": 0.6,
+     "prompt": 6533.9
+    }
+   },
+   "codes_ok": "20/20",
+   "gpu_errors": 0
+  }
+ ],
+ "cli_arms": {
+  "base": "upstream-1216 build, the server's settings (PLE direct)",
+  "pleram": "--ple-io ram",
+  "dfple": "STRATA_DF_PLE=1 STRATA_PLE_BATCH=1",
+  "head131k": "STRATA_DF2_HEAD_ROWS=131072 (draft head prefix 131K, was 200K)",
+  "vocab65k": "--mtp-draft-vocab data/mtp/draft_vocab_v1.bin (65,332-token draft head)"
+ },
+ "cli": [
+  {
+   "arm": "base",
+   "round": 1,
+   "prompt": "code",
+   "decode": 319.96,
+   "hash": "5e1832ba"
+  },
+  {
+   "arm": "base",
+   "round": 1,
+   "prompt": "prose",
+   "decode": 257.07,
+   "hash": "37d82bc6"
+  },
+  {
+   "arm": "pleram",
+   "round": 1,
+   "prompt": "code",
+   "decode": 339.29,
+   "hash": "5e1832ba"
+  },
+  {
+   "arm": "pleram",
+   "round": 1,
+   "prompt": "prose",
+   "decode": 267.15,
+   "hash": "37d82bc6"
+  },
+  {
+   "arm": "dfple",
+   "round": 1,
+   "prompt": "code",
+   "decode": 323.37,
+   "hash": "5e1832ba"
+  },
+  {
+   "arm": "dfple",
+   "round": 1,
+   "prompt": "prose",
+   "decode": 257.93,
+   "hash": "37d82bc6"
+  },
+  {
+   "arm": "head131k",
+   "round": 1,
+   "prompt": "code",
+   "decode": 327.99,
+   "hash": "5e1832ba"
+  },
+  {
+   "arm": "head131k",
+   "round": 1,
+   "prompt": "prose",
+   "decode": 254.99,
+   "hash": "37d82bc6"
+  },
+  {
+   "arm": "vocab65k",
+   "round": 1,
+   "prompt": "code",
+   "decode": 326.32,
+   "hash": "5e1832ba"
+  },
+  {
+   "arm": "vocab65k",
+   "round": 1,
+   "prompt": "prose",
+   "decode": 243.82,
+   "hash": "37d82bc6"
+  },
+  {
+   "arm": "base",
+   "round": 2,
+   "prompt": "code",
+   "decode": 324.41,
+   "hash": "5e1832ba"
+  },
+  {
+   "arm": "base",
+   "round": 2,
+   "prompt": "prose",
+   "decode": 255.27,
+   "hash": "37d82bc6"
+  },
+  {
+   "arm": "pleram",
+   "round": 2,
+   "prompt": "code",
+   "decode": 341.24,
+   "hash": "5e1832ba"
+  },
+  {
+   "arm": "pleram",
+   "round": 2,
+   "prompt": "prose",
+   "decode": 266.99,
+   "hash": "37d82bc6"
+  },
+  {
+   "arm": "dfple",
+   "round": 2,
+   "prompt": "code",
+   "decode": 320.56,
+   "hash": "5e1832ba"
+  },
+  {
+   "arm": "dfple",
+   "round": 2,
+   "prompt": "prose",
+   "decode": 258.8,
+   "hash": "37d82bc6"
+  },
+  {
+   "arm": "head131k",
+   "round": 2,
+   "prompt": "code",
+   "decode": 327.9,
+   "hash": "5e1832ba"
+  },
+  {
+   "arm": "head131k",
+   "round": 2,
+   "prompt": "prose",
+   "decode": 255.79,
+   "hash": "37d82bc6"
+  },
+  {
+   "arm": "vocab65k",
+   "round": 2,
+   "prompt": "code",
+   "decode": 326.59,
+   "hash": "5e1832ba"
+  },
+  {
+   "arm": "vocab65k",
+   "round": 2,
+   "prompt": "prose",
+   "decode": 243.3,
+   "hash": "37d82bc6"
+  }
+ ]
+}
