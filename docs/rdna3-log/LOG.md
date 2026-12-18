@@ -950,3 +950,26 @@ run the same tokens, hashes 5e1832ba / 37d82bc6; all runs: [upstream1217-pairs.j
 
 Charts: `main1217.py` (img/main-decode, img/main-prompt, img/main1217-ab). Runs and logs:
 `~/work/rdna3/bench/up1216-ab/` (12-16) and `~/work/rdna3/bench/fast1216/` (12-17).
+
+## Short coding prompts (HumanEval): 469 tok/s, 2026-12-18
+
+The 400-850 tok/s posts for Qwen4-35B-A3B (RTX 4090 / 5090, Seppia, SGLang) measure short HumanEval prompts, one
+request at a time, the median of per-request decode speed; their authors give ~300 tok/s for ordinary questions on the
+same cards. The same test here, `rdna3/heval_speed.py` (20 prompts: HumanEval/0, /8, ... /152, 94-309 tokens, "complete
+this function", thinking off, max 512 tokens, the server's own per-request decode time), `main` 796c6506 at the
+default tune (2,300 MHz, 294 W):
+
+| HumanEval, 20 short prompts | median tok/s | pooled | range | tokens a round | drafts accepted |
+|---|---|---|---|---|---|
+| greedy, thinking off | **469.3** | 462.5 | 409-503 | 7.06 | 0.91 |
+| temperature 1, thinking off | **459.1** | 422.7 | 287-497 | 6.79 | 0.89 |
+| greedy, thinking on (effort low, 10 prompts, max 2,048 tokens) | 417.8 | 356.3 | 334-482 | 5.78 | 0.84 |
+
+- The answers are the functions asked for (checked by hand on two), and a client-side stopwatch over a streamed reply
+  agrees with the server's figure (512 vs 506, 472 vs 468 tok/s); with the prompt and the first token included,
+  336-360 tok/s.
+- Why so much faster than the 4K benchmark (227 English, 264 code): the reply repeats the prompt's signature and
+  docstring, so DFlash2's drafts are nearly all right (7 tokens a round of 8 instead of 2.4 for English).
+- Not a quality run: no generated code was executed (`tools/humaneval.py` is the pass@1 check).
+
+Chart: `heval1218.py` (img/heval). Data: `~/work/rdna3/data/humaneval/HumanEval.jsonl.gz` (github.com/openai/human-eval).

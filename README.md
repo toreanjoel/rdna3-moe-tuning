@@ -29,6 +29,7 @@ The engine is **[Strata-rdna3](https://github.com/nicejunjie/Strata-rdna3)** by 
 | ✍️ **Writing** | 227 / 212 tok/s English, 264 / 290 tok/s code (4K / 32K prompt, greedy) |
 | 🎲 **At temperature 1** | 213 / 212 English, 256 / 236 code |
 | 📖 **Prompt reading** | 5,730 / 6,400 tok/s (4K / 32K) |
+| 🏎️ **Short code prompts** | 469 tok/s greedy, 459 at temperature 1 (median of 20 HumanEval prompts, thinking off: the test most speed posts use) |
 | 📏 **Context** | 256K; the window grows as needed, so short prompts keep full speed (185 / 218 tok/s at 256K) |
 | ⚡ **Power** | capped at 294 W, stock voltage |
 | 🔌 **API** | OpenAI and Anthropic compatible, `http://127.0.0.1:8080/v1` |
