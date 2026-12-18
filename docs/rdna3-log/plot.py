@@ -110,7 +110,9 @@ def progress(model, quant, rows):
         hs = [plt.Rectangle((0, 0), 1, 1, color=c) for c in (T["hero"], llama_c)]
         fig.legend(hs, ["this engine", "llama.cpp"], loc="lower right", bbox_to_anchor=(0.99, top + 0.62 / fig.get_figheight()),
                    ncol=2, frameon=False, fontsize=9, labelcolor=T["ink"], handlelength=1.0, handleheight=1.0)
-        fig.text(0.01, -0.07, footnote(rows), fontsize=8, color=T["ink2"], va="top")
+        fig.canvas.draw()   # the footnote goes under the lowest run name, however long the names are
+        low = min(t.get_window_extent(fig.canvas.get_renderer()).y0 for t in axes[-1].get_xticklabels()) / fig.bbox.height
+        fig.text(0.01, min(-0.07, low - 0.015), footnote(rows), fontsize=8, color=T["ink2"], va="top")
         fig.savefig(f"{stem}-{mode}.png", dpi=150, bbox_inches="tight", pad_inches=0.25)
         plt.close(fig)
 

@@ -17,7 +17,30 @@ the correctness checks, [TABLE.md](TABLE.md) and `img/` for every result.
 Short prompts on IQ4_XS: code ~300-330 tok/s, prose ~220-225 (CLI quick test, DFlash2). Several chats at once (`--batch`,
 MTP drafts) reach ~245 tok/s in total.
 
-## Where we stopped, 2026-12-17 (pick up here)
+## Where we stopped, 2026-12-18 (pick up here)
+
+`main` as on 2026-12-17, plus the agent drafter as the default (dari-ai's DFlash2-Agent, Apache-2.0; LOG.md "The agent
+drafter ..."): +5-9% on tool-call turns, +2-4% on chat at temperature 1, the same answers. Server, greedy: 228 / 212
+English, 261 / 285 code; temperature 1: 219 / 216, 266 / 235; HumanEval (short code prompts) 472 greedy. Start:
+`./strata-rdna3.sh qwen4 serve` (`DRAFT=stock` for RadixArk's drafter). New speed tests: `rdna3/heval_speed.py`, and
+the tool-call / session replays in `~/work/rdna3/bench/fast1216/` (they read the owner's transcripts; not in git).
+
+The numbers others post (400-850 tok/s) are short HumanEval prompts on NVIDIA cards; on that test this card does 472.
+On ordinary prompts a round here costs ~5 ms plus ~1.25 ms per row checked; Basalt on an RTX 5070 Ti (similar memory
+speed) runs ~7 ms rounds at 2.2 tokens a round. The gap is the round cost, so the next items cut it.
+
+We will try these next:
+1. The 4 -> 5 row step (+1.7 ms, the others ~1.1): `GRP_NC = 4` in the grouped expert kernels, a per-stage profile
+   (`STRATA_VERIFY_PROFILE=1`) at 4 and 5 rows.
+2. Drafter time: lixius/Strata-rdna3's 3-tier draft head and fused drafter kernels (drafting 1.92 -> 1.60 ms on a
+   gfx1100); `STRATA_DF2_TIMING=1` first, to see how much of the 1.7 ms is host time.
+3. Strata-rdna3 #35 (a crash saving a parked conversation past 65,536 cells, `--kv-grow`): reproduce it.
+4. Thinking volume for agent work: a server-wide thinking budget (16-32K), effort "high" not "xhigh", the loop stop.
+5. omkardamame v3 at `--draft-conf 0.5` on the server (it wants a higher cut-off; v1 had no licence terms).
+6. A longer run at the default tune (stability is not proven by benchmarks).
+7. The long one: exact int8 verify rows on gfx11 (one weight read for all rows; ~+9-13% estimated).
+
+## Where we stopped, 2026-12-17
 
 `main` is Strata-rdna3 `main` b69cf817 (2026-12-16) with this repo's parts on top, the n-gram table in RAM by default
 (`--ple-io ram`: +3-5% server decode, the same answers) and the code-fence fix for empty replies (LOG.md "The n-gram

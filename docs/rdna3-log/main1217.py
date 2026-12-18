@@ -1,4 +1,5 @@
-"""docs/rdna3-log/main1217.py - the README's headline charts since 2026-12-17 (img/main-decode-*, img/main-prompt-*) and the
+"""docs/rdna3-log/main1217.py - (headline charts superseded by main1218.py on 2026-12-18: run that one for img/main-decode and
+img/main-prompt) the README's headline charts of 2026-12-17 (img/main-decode-*, img/main-prompt-*) and the
 day's A/B (img/main1217-ab-*). Replaces main1212.py's decode and prompt charts; img/main-context-* stays as main1212.py drew it.
 Numbers: results.jsonl "Strata-rdna3 q4_lite 12-17, UD-Q4_K_M (greedy)" (one 5-repeat run; the unrecorded pair matched it
 within 0.2 tok/s), the old/new server pairs in upstream1217-pairs.json (LOG.md, 2026-12-17), and the llama.cpp + MTP and

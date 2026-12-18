@@ -973,3 +973,65 @@ default tune (2,300 MHz, 294 W):
 - Not a quality run: no generated code was executed (`tools/humaneval.py` is the pass@1 check).
 
 Chart: `heval1218.py` (img/heval). Data: `~/work/rdna3/data/humaneval/HumanEval.jsonl.gz` (github.com/openai/human-eval).
+
+## The agent drafter (dari-ai) is the default, 2026-12-18
+
+Three community DFlash2 drafters for Qwen4-35B-A3B against RadixArk's (stock), on `main` f3afcd13 at the default tune
+(2,300 MHz, 294 W), `--spec 8 --draft-conf 0.35`, one fresh server per drafter. All four keep RadixArk's architecture and
+tensor names, so `tools/dflash2_pack.py` packs them unchanged (539 MB each):
+- dari-ai/Qwen4-35B-A3B-DFlash2-Agent, 3c4b6387, Apache-2.0: fine-tuned on 24.7M tokens of the target's own agent loops,
+  tool calls, code, edits and chat.
+- omkardamame/Qwen4-35B-A3B-DFlash2-v1, licence "other" (no terms given): a merge of dari-ai and three others, distilled
+  on coding-agent transcripts.
+- omkardamame/Qwen4-35B-A3B-DFlash2-v3, 4c7e1c7a, Apache-2.0 (2026-12-17): 25.2M tokens, trained for Basalt's NVFP4 path.
+
+New tests, all against the running server (median of per-request decode, the server's own `/metrics`):
+- Tool-call turns: `toolsess.py` turns the owner's coding-tool transcripts into OpenAI requests with the tools list,
+  the assistant's tool calls and the tool results (~8K-token prompts), each cut where the model makes its next call;
+  `sess_speed.py` replays them at temperature 1. 65 of 89 (thinking off) and 40 of 45 (thinking on) made a tool call.
+- Chat sessions: the 50 held-out requests of `data/sessions/sess6-test.jsonl`, temperature 1.
+- HumanEval: `rdna3/heval_speed.py`, greedy. And xbench, 5 repeats, greedy and temperature 1.
+The transcripts stay on the machine; the scripts are in `~/work/rdna3/bench/fast1216/`.
+
+| Test (tok/s) | stock | dari-ai | omkardamame v1 | omkardamame v3 |
+|---|---|---|---|---|
+| Tool-call turns, thinking on (45) | 237.2 | **259.2** (+9.3%) | 263.9 (+11.3%) | 257.7 (+8.6%) |
+| Tool-call turns, thinking off (89) | 236.7 | **249.3** (+5.3%) | 256.5 (+8.4%) | 247.7 (+4.6%) |
+| Chat sessions, temp 1 (50) | 206.2 | **214.7** (+4.1%) | 217.4 (+5.5%) | 213.5 (+3.6%) |
+| HumanEval, greedy (20) | 468.9 | 472.2 | 472.4 | 474.6 |
+| English 4K / 32K, temp 1 | 212.8 / 212.4 | **218.8 / 216.7** | 214.1 / 208.4 | 209.2 / 201.6 |
+| code 4K / 32K, temp 1 | 256.3 / 235.9 | **266.3** / 234.7 | 261.6 / 236.6 | 247.6 / 224.8 |
+| English 4K / 32K, greedy | 227.2 / 209.9 | 228.4 / 212.4 | 222.7 / 214.2 | 225.3 / 208.1 |
+| code 4K / 32K, greedy | 263.6 / 290.9 | 261.8 / 284.9 | 252.6 / 278.2 | 244.9 / 265.5 |
+
+- Repeatable: the chat sessions, HumanEval and the 3-repeat xbench were run twice, alternating; every pair agreed
+  within 1 tok/s (the requests carry a fixed seed).
+- The same answers: on the command line (q4quick code + prose, 512 greedy tokens) every drafter at every cut-off gave
+  the same token hashes (5e1832ba / 37d82bc6). The drafter only proposes; the model decides.
+- `--draft-conf` per drafter (command line, code / prose tok/s):
+
+  | cut-off | stock | dari-ai | v3 |
+  |---|---|---|---|
+  | 0.25 | 331.7 / 263.0 | 348.9 / 264.6 | 336.4 / 242.4 |
+  | **0.35** | 341.6 / 266.8 | **356.5 / 266.8** | 344.1 / 252.7 |
+  | 0.45 | 337.0 / 263.8 | 349.9 / 266.7 | 347.3 / 259.7 |
+  | 0.55 | 335.4 / 259.0 | 349.1 / 255.2 | 347.6 / 260.0 |
+
+  0.35 stays. v3 is more confident (lower acceptance, 0.47-0.56 against 0.60-0.70), so it wants 0.45-0.55, and still
+  trails dari-ai there.
+- Why the gains are smaller than the drafters' own figures (dari-ai: tool calls 3.20 -> 5.25 tokens a round): here
+  2.81 -> 3.14. The replayed history is another model's tool calls, the replies also hold prose, and a round on this card
+  costs ~5 ms plus ~1.25 ms per row, so extra drafts pay less than on a faster verifier.
+
+Adopted: dari-ai is the default (`DRAFT=agent`; `DRAFT=stock` brings RadixArk's back), `setup` downloads it pinned to
+3c4b6387. omkardamame v1 is a little faster on tool calls but slower on greedy code and has no licence terms; v3 is
+slower at this cut-off. Recorded run of the new default (results.jsonl "Strata-rdna3 q4_lite 12-18 agent drafter"):
+
+| | English 4K / 32K | code 4K / 32K | prompt 4K / 32K |
+|---|---|---|---|
+| greedy | 227.7 / 212.4 | 261.1 / 284.5 | 5,738 / 6,389 |
+| temperature 1 | 218.9 / 216.4 | 265.7 / 235.4 | 5,841 / 6,473 |
+
+HumanEval with it: 472.2 greedy, 452.8 at temperature 1 (stock 459.1). No GPU errors in any run.
+Charts: `drafters1218.py` (img/drafters), `main1218.py` (the README's img/main-decode and img/main-prompt).
+Data: `drafters1218.json`.

@@ -6,12 +6,12 @@ The engine is **[Strata-rdna3](https://github.com/nicejunjie/Strata-rdna3)** by 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/rdna3-log/img/main-decode-dark.png">
-  <img src="docs/rdna3-log/img/main-decode-light.png" alt="Qwen4-35B-A3B on one RX 7900 XTX, decode tokens per second: llama.cpp + MTP 90-113, the earlier engine 218-278, main 212-290">
+  <img src="docs/rdna3-log/img/main-decode-light.png" alt="Qwen4-35B-A3B on one RX 7900 XTX, decode tokens per second: llama.cpp + MTP 90-113, the earlier engine 218-278, main 212-285">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/rdna3-log/img/main-prompt-dark.png">
-  <img src="docs/rdna3-log/img/main-prompt-light.png" alt="Qwen4-35B-A3B on one RX 7900 XTX, prompt reading tokens per second: llama.cpp + MTP 2,307-2,703, the earlier engine 3,891-5,029, main 5,730-6,400">
+  <img src="docs/rdna3-log/img/main-prompt-light.png" alt="Qwen4-35B-A3B on one RX 7900 XTX, prompt reading tokens per second: llama.cpp + MTP 2,307-2,703, the earlier engine 3,891-5,029, main 5,740-6,390">
 </picture>
 
 <picture>
@@ -26,15 +26,16 @@ The engine is **[Strata-rdna3](https://github.com/nicejunjie/Strata-rdna3)** by 
 | ⚙️ **Engine** | [Strata-rdna3](https://github.com/nicejunjie/Strata-rdna3) (`q4_lite` build, their `main` of 2026-12-16) |
 | 🖥️ **Card** | one AMD Radeon RX 7900 XTX, 24 GB |
 | 🧠 **Model** | Qwen4-35B-A3B, Unsloth UD-Q4_K_M (23.7 GB) |
-| ✍️ **Writing** | 227 / 212 tok/s English, 264 / 290 tok/s code (4K / 32K prompt, greedy) |
-| 🎲 **At temperature 1** | 213 / 212 English, 256 / 236 code |
-| 📖 **Prompt reading** | 5,730 / 6,400 tok/s (4K / 32K) |
-| 🏎️ **Short code prompts** | 469 tok/s greedy, 459 at temperature 1 (median of 20 HumanEval prompts, thinking off: the test most speed posts use) |
+| ✍️ **Writing** | 228 / 212 tok/s English, 261 / 285 tok/s code (4K / 32K prompt, greedy) |
+| 🎲 **At temperature 1** | 219 / 216 English, 266 / 235 code |
+| 🛠️ **Tool-call turns** | 249 tok/s, 259 with thinking on (median of 89 / 45 turns replayed from real coding-tool sessions, temperature 1) |
+| 📖 **Prompt reading** | 5,740 / 6,390 tok/s (4K / 32K) |
+| 🏎️ **Short code prompts** | 472 tok/s greedy, 453 at temperature 1 (median of 20 HumanEval prompts, thinking off: the test most speed posts use) |
 | 📏 **Context** | 256K; the window grows as needed, so short prompts keep full speed (185 / 218 tok/s at 256K) |
 | ⚡ **Power** | capped at 294 W, stock voltage |
 | 🔌 **API** | OpenAI and Anthropic compatible, `http://127.0.0.1:8080/v1` |
 
-Measured 2026-12-17 with `rdna3/xbench.py`, 5 repeats, 256 output tokens (a second run of each agreed within 0.2 tok/s). The long-prompt numbers are from 2026-12-12. Every run is in the [log](docs/rdna3-log/LOG.md).
+Measured 2026-12-18 with `rdna3/xbench.py`, 5 repeats, 256 output tokens, with the agent drafter (an earlier run of the same drafter agreed within 0.6 tok/s). The long-prompt numbers are from 2026-12-12. Every run is in the [log](docs/rdna3-log/LOG.md).
 
 > ### 🙏 The engine is Strata-rdna3
 > **[github.com/nicejunjie/Strata-rdna3](https://github.com/nicejunjie/Strata-rdna3)** by nicejunjie is the RX 7900
@@ -72,8 +73,9 @@ curl http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/jso
 | `./strata-rdna3.sh status` | what is running |
 | `./strata-rdna3.sh iq4xs serve` | the earlier engine on UD-IQ4_XS (131K context, branch `main-pre-upstream`) |
 
-Setup needs ROCm 7.2, llama.cpp's `gguf-py` (v1.1.1 or newer) and the Qwen4 DFlash2 drafter checkpoint in
-`data/models/Qwen4-35B-A3B/dflash2` (details in [`rdna3/qwen4-q4km.sh`](rdna3/qwen4-q4km.sh)). A fresh-machine install
+Setup needs ROCm 7.2 and llama.cpp's `gguf-py` (v1.1.1 or newer); it downloads the model and the agent drafter itself
+(details in [`rdna3/qwen4-q4km.sh`](rdna3/qwen4-q4km.sh)). RadixArk's original drafter is optional: put it in
+`data/models/Qwen4-35B-A3B/dflash2` (or set `DF2_URL`) and serve with `DRAFT=stock`. A fresh-machine install
 of this version has not been tested end to end yet.
 
 ## How it works
@@ -115,6 +117,7 @@ The drafter only proposes. The model decides every token, so answers are the mod
 | | |
 |---|---|
 | 📏 **256K context** | the K/V grows as a prompt needs it (`--kv-grow`), so every expert stays on the card; a 128K prompt writes 187 / 223 tok/s (English / code), 35% / 21% faster than the old fixed 131K window. Strata-rdna3 goes to 1M (`CTX=1048576 ./strata-rdna3.sh qwen4 serve`), but reports a host-memory fault on a few one-card prompts over ~500K, so the default stops at 256K |
+| 🛠️ **Agent drafter** | the drafts come from [dari-ai's agent-tuned DFlash2 drafter](https://huggingface.co/dari-ai/Qwen4-35B-A3B-DFlash2-Agent) (Apache-2.0): +5-9% on tool-call turns, +2-4% on chat at temperature 1, the same answers; greedy code ~2% slower. `DRAFT=stock ./strata-rdna3.sh qwen4 serve` uses RadixArk's ([log](docs/rdna3-log/LOG.md)) |
 | 🧮 **11.5 GB of RAM** | the n-gram table is kept in RAM, read each round without the SSD: +3-5% writing, the same answers, prompts ~5% slower at 4K. `PLEIO=direct ./strata-rdna3.sh qwen4 serve` reads it from the SSD instead and frees the RAM |
 | 🙅 **One refusal** | 1 of 20 benchmark replies declines to repeat the test's "secret codes" (the model's choice, not a reading error) |
 | 🌡️ **No undervolt** | an earlier -50 mV / 1,400 MHz tune failed after long use; the default is stock voltage |
@@ -244,4 +247,4 @@ and how to reproduce it: [`docs/rdna3-log/Q5_K_M.md`](docs/rdna3-log/Q5_K_M.md).
 **[Strata-rdna3](https://github.com/nicejunjie/Strata-rdna3)** by nicejunjie (the RX 7900 port this repo runs), built on
 [Strata](https://github.com/Niko1221/Strata) by Niko1221 and contributors, under the [MIT License](LICENSE). Strata uses
 parts of [llama.cpp / ggml](https://github.com/ggml-org/llama.cpp). The model is by the Qwen team; the quantized files
-by Unsloth; the DFlash2 drafter by its authors. Some parts and every model have their own licenses.
+by Unsloth; the DFlash2 drafter by RadixArk, its agent-tuned version by dari-ai. Some parts and every model have their own licenses.

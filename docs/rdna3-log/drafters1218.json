@@ -1,0 +1,475 @@
+{
+ "_note": "2026-12-18 DFlash2 drafter A/B on main f3afcd13, one RX 7900 XTX at 2,300 MHz / 294 W, --spec 8 --draft-conf 0.35 unless the row says otherwise. Server medians of per-request decode tok/s (heval_speed.py / sess_speed.py) and xbench medians (5 repeats, 256 tokens). Sessions and tool-call requests come from the owner's own transcripts (kept private; not in git). Drafters: stock RadixArk/Qwen4-35B-A3B-Dflash2, dari-ai/Qwen4-35B-A3B-DFlash2-Agent 3c4b6387 (Apache-2.0), omkardamame/Qwen4-35B-A3B-DFlash2-v1 (licence 'other'), omkardamame/Qwen4-35B-A3B-DFlash2-v3 4c7e1c7a (Apache-2.0).",
+ "drafters": {
+  "stock": "stock",
+  "dari": "dari-ai agent",
+  "omk": "omkardamame v1",
+  "omk3": "omkardamame v3"
+ },
+ "server": {
+  "sessions temp1": {
+   "stock": [
+    {
+     "median_tok_s": 206.2,
+     "tokens_per_round": 2.2
+    },
+    {
+     "median_tok_s": 206.1,
+     "tokens_per_round": 2.2
+    }
+   ],
+   "dari": [
+    {
+     "median_tok_s": 214.7,
+     "tokens_per_round": 2.41
+    },
+    {
+     "median_tok_s": 214.6,
+     "tokens_per_round": 2.41
+    }
+   ],
+   "omk": [
+    {
+     "median_tok_s": 216.9,
+     "tokens_per_round": 2.43
+    },
+    {
+     "median_tok_s": 217.9,
+     "tokens_per_round": 2.43
+    }
+   ],
+   "omk3": [
+    {
+     "median_tok_s": 213.5,
+     "tokens_per_round": 2.58
+    }
+   ]
+  },
+  "humaneval greedy": {
+   "stock": [
+    {
+     "median_tok_s": 469.0,
+     "tokens_per_round": 7.06
+    },
+    {
+     "median_tok_s": 468.8,
+     "tokens_per_round": 7.06
+    }
+   ],
+   "dari": [
+    {
+     "median_tok_s": 472.2,
+     "tokens_per_round": 7.06
+    },
+    {
+     "median_tok_s": 472.1,
+     "tokens_per_round": 7.06
+    }
+   ],
+   "omk": [
+    {
+     "median_tok_s": 472.6,
+     "tokens_per_round": 7.07
+    },
+    {
+     "median_tok_s": 472.1,
+     "tokens_per_round": 7.07
+    }
+   ],
+   "omk3": [
+    {
+     "median_tok_s": 474.6,
+     "tokens_per_round": 7.11
+    }
+   ]
+  },
+  "tool-calls temp1 no-think": {
+   "stock": [
+    {
+     "median_tok_s": 236.7,
+     "tokens_per_round": 2.81
+    }
+   ],
+   "dari": [
+    {
+     "median_tok_s": 249.3,
+     "tokens_per_round": 3.14
+    }
+   ],
+   "omk": [
+    {
+     "median_tok_s": 256.5,
+     "tokens_per_round": 3.12
+    }
+   ],
+   "omk3": [
+    {
+     "median_tok_s": 247.7,
+     "tokens_per_round": 3.23
+    }
+   ]
+  },
+  "tool-calls temp1 thinking-low": {
+   "stock": [
+    {
+     "median_tok_s": 237.2,
+     "tokens_per_round": 2.91
+    }
+   ],
+   "dari": [
+    {
+     "median_tok_s": 259.2,
+     "tokens_per_round": 3.26
+    }
+   ],
+   "omk": [
+    {
+     "median_tok_s": 263.9,
+     "tokens_per_round": 3.33
+    }
+   ],
+   "omk3": [
+    {
+     "median_tok_s": 257.7,
+     "tokens_per_round": 3.45
+    }
+   ]
+  },
+  "xbench5 greedy english 4096": {
+   "stock": [
+    {
+     "tok_s": 227.2,
+     "accept": 0.64
+    }
+   ],
+   "dari": [
+    {
+     "tok_s": 228.4,
+     "accept": 0.66
+    }
+   ],
+   "omk": [
+    {
+     "tok_s": 222.7,
+     "accept": 0.65
+    }
+   ],
+   "omk3": [
+    {
+     "tok_s": 225.3,
+     "accept": 0.53
+    }
+   ]
+  },
+  "xbench5 greedy english 32768": {
+   "stock": [
+    {
+     "tok_s": 209.9,
+     "accept": 0.61
+    }
+   ],
+   "dari": [
+    {
+     "tok_s": 212.4,
+     "accept": 0.64
+    }
+   ],
+   "omk": [
+    {
+     "tok_s": 214.2,
+     "accept": 0.6
+    }
+   ],
+   "omk3": [
+    {
+     "tok_s": 208.1,
+     "accept": 0.48
+    }
+   ]
+  },
+  "xbench5 greedy code 4096": {
+   "stock": [
+    {
+     "tok_s": 263.6,
+     "accept": 0.63
+    }
+   ],
+   "dari": [
+    {
+     "tok_s": 261.8,
+     "accept": 0.67
+    }
+   ],
+   "omk": [
+    {
+     "tok_s": 252.6,
+     "accept": 0.66
+    }
+   ],
+   "omk3": [
+    {
+     "tok_s": 244.9,
+     "accept": 0.53
+    }
+   ]
+  },
+  "xbench5 greedy code 32768": {
+   "stock": [
+    {
+     "tok_s": 290.9,
+     "accept": 0.68
+    }
+   ],
+   "dari": [
+    {
+     "tok_s": 284.9,
+     "accept": 0.69
+    }
+   ],
+   "omk": [
+    {
+     "tok_s": 278.2,
+     "accept": 0.67
+    }
+   ],
+   "omk3": [
+    {
+     "tok_s": 265.5,
+     "accept": 0.56
+    }
+   ]
+  },
+  "xbench5 temp1 english 4096": {
+   "stock": [
+    {
+     "tok_s": 212.8,
+     "accept": 0.61
+    }
+   ],
+   "dari": [
+    {
+     "tok_s": 218.8,
+     "accept": 0.64
+    }
+   ],
+   "omk": [
+    {
+     "tok_s": 214.1,
+     "accept": 0.61
+    }
+   ],
+   "omk3": [
+    {
+     "tok_s": 209.2,
+     "accept": 0.49
+    }
+   ]
+  },
+  "xbench5 temp1 english 32768": {
+   "stock": [
+    {
+     "tok_s": 212.4,
+     "accept": 0.62
+    }
+   ],
+   "dari": [
+    {
+     "tok_s": 216.7,
+     "accept": 0.64
+    }
+   ],
+   "omk": [
+    {
+     "tok_s": 208.4,
+     "accept": 0.62
+    }
+   ],
+   "omk3": [
+    {
+     "tok_s": 201.6,
+     "accept": 0.47
+    }
+   ]
+  },
+  "xbench5 temp1 code 4096": {
+   "stock": [
+    {
+     "tok_s": 256.3,
+     "accept": 0.6
+    }
+   ],
+   "dari": [
+    {
+     "tok_s": 266.3,
+     "accept": 0.64
+    }
+   ],
+   "omk": [
+    {
+     "tok_s": 261.6,
+     "accept": 0.62
+    }
+   ],
+   "omk3": [
+    {
+     "tok_s": 247.6,
+     "accept": 0.5
+    }
+   ]
+  },
+  "xbench5 temp1 code 32768": {
+   "stock": [
+    {
+     "tok_s": 235.9,
+     "accept": 0.6
+    }
+   ],
+   "dari": [
+    {
+     "tok_s": 234.7,
+     "accept": 0.61
+    }
+   ],
+   "omk": [
+    {
+     "tok_s": 236.6,
+     "accept": 0.6
+    }
+   ],
+   "omk3": [
+    {
+     "tok_s": 224.8,
+     "accept": 0.48
+    }
+   ]
+  }
+ },
+ "cli_conf_sweep": {
+  "stock": {
+   "0.35": {
+    "code": {
+     "tok_s": 341.6,
+     "hash": "5e1832ba"
+    },
+    "prose": {
+     "tok_s": 266.78,
+     "hash": "37d82bc6"
+    }
+   },
+   "0.25": {
+    "code": {
+     "tok_s": 331.72,
+     "hash": "5e1832ba"
+    },
+    "prose": {
+     "tok_s": 262.98,
+     "hash": "37d82bc6"
+    }
+   },
+   "0.45": {
+    "code": {
+     "tok_s": 336.99,
+     "hash": "5e1832ba"
+    },
+    "prose": {
+     "tok_s": 263.81,
+     "hash": "37d82bc6"
+    }
+   },
+   "0.55": {
+    "code": {
+     "tok_s": 335.42,
+     "hash": "5e1832ba"
+    },
+    "prose": {
+     "tok_s": 259.0,
+     "hash": "37d82bc6"
+    }
+   }
+  },
+  "dari": {
+   "0.35": {
+    "code": {
+     "tok_s": 356.49,
+     "hash": "5e1832ba"
+    },
+    "prose": {
+     "tok_s": 266.79,
+     "hash": "37d82bc6"
+    }
+   },
+   "0.25": {
+    "code": {
+     "tok_s": 348.85,
+     "hash": "5e1832ba"
+    },
+    "prose": {
+     "tok_s": 264.6,
+     "hash": "37d82bc6"
+    }
+   },
+   "0.45": {
+    "code": {
+     "tok_s": 349.91,
+     "hash": "5e1832ba"
+    },
+    "prose": {
+     "tok_s": 266.65,
+     "hash": "37d82bc6"
+    }
+   },
+   "0.55": {
+    "code": {
+     "tok_s": 349.12,
+     "hash": "5e1832ba"
+    },
+    "prose": {
+     "tok_s": 255.22,
+     "hash": "37d82bc6"
+    }
+   }
+  },
+  "omk3": {
+   "0.35": {
+    "code": {
+     "tok_s": 344.11,
+     "hash": "5e1832ba"
+    },
+    "prose": {
+     "tok_s": 252.72,
+     "hash": "37d82bc6"
+    }
+   },
+   "0.25": {
+    "code": {
+     "tok_s": 336.36,
+     "hash": "5e1832ba"
+    },
+    "prose": {
+     "tok_s": 242.42,
+     "hash": "37d82bc6"
+    }
+   },
+   "0.45": {
+    "code": {
+     "tok_s": 347.29,
+     "hash": "5e1832ba"
+    },
+    "prose": {
+     "tok_s": 259.66,
+     "hash": "37d82bc6"
+    }
+   },
+   "0.55": {
+    "code": {
+     "tok_s": 347.62,
+     "hash": "5e1832ba"
+    },
+    "prose": {
+     "tok_s": 260.03,
+     "hash": "37d82bc6"
+    }
+   }
+  }
+ }
+}
