@@ -1035,3 +1035,37 @@ slower at this cut-off. Recorded run of the new default (results.jsonl "Strata-r
 HumanEval with it: 472.2 greedy, 452.8 at temperature 1 (stock 459.1). No GPU errors in any run.
 Charts: `drafters1218.py` (img/drafters), `main1218.py` (the README's img/main-decode and img/main-prompt).
 Data: `drafters1218.json`.
+
+## Where a round's time goes, 2026-12-18 (profiling; nothing adopted)
+
+Command line, prose, the agent drafter, full windows (`--draft-conf 0`), 288 minus 32 new tokens:
+
+| rows checked a round | 4 | 5 | 8 |
+|---|---|---|---|
+| a round, real (no profiler) | 10.61 ms | 11.90 ms | 14.97 ms |
+| drafting (`STRATA_DF2_TIMING=1`, GPU) | 1.66 ms | 1.66 ms | 1.67 ms |
+| host work (verify window line) | 0.07 ms | 0.09 ms | 0.13 ms |
+
+- The fifth row costs 1.3 ms, the rows after it ~1.0 ms each. The grouped kernel with 4 entries a pass (`GRP_NC`) is
+  the IQ4_XS path's; this model's experts run on `q4f_kernel`, `rdna_gr_fused2`, `q4f_wave_exact_pair_kernel` and
+  `q4_route_shared_kernel`, which switch to their 5- and 8-row forms at 5 rows.
+- rocprofv3's kernel trace (own dispatch off) cannot apportion a round: it shows the kernels busy 2.5-3.5 ms of a
+  10.6 ms round at 4 rows, but its expert-kernel times are shorter than reading their weights allows, and
+  `AMD_SERIALIZE_KERNEL=3` does not reach graph launches. The driver's counter (`gpu_busy_percent`, every 50 ms over a
+  4,096-token reply) says the GPU is busy 80% of decode (100% in 73% of the samples), at the 2,300 MHz cap (2,323 median)
+  and 183 W mean / 224 W median, under the 294 W cap. So a round is mostly kernel time, limited by the core clock; the
+  idle ~20% is the per-round hand-off between drafter and verifier.
+- The engine's opt-in switches, q4quick code / prose, 512 greedy tokens (baseline 354.9 / 267.6 at the start, 354.5 /
+  267.6 at the end; every run the same hashes):
+
+  | switch | code | prose |
+  |---|---|---|
+  | `STRATA_MEGAKERNEL=1`, `STRATA_Q4_MK=1`, `STRATA_FUSE_WAIT=1`, `STRATA_ONE_TOKEN_COMMIT=1`, `STRATA_DOORBELL_STORE=1`, `STRATA_COMBINE_CPU=0` | level | level |
+  | `STRATA_VERIFY_ASYNC_LAUNCH=1` | -1% | -2% |
+  | `STRATA_LFUSE=1` | -3% | -5% |
+  | `STRATA_SIDE_MIXER=1` or `2` | -9% | -13% |
+
+  The defaults are the best of what the engine has; a faster round needs new kernels.
+- A long reply is faster than the 256-token benchmark: 4,096 tokens of prose at 290 tok/s (3.23 tokens a round).
+
+Scripts: `~/work/rdna3/bench/fast1216/` (`prof.sh`, `profsum.py`, `wall.sh`, `sw-ab.sh`, `busy.sh`).

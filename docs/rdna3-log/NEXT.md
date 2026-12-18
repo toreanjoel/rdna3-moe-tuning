@@ -29,9 +29,12 @@ The numbers others post (400-850 tok/s) are short HumanEval prompts on NVIDIA ca
 On ordinary prompts a round here costs ~5 ms plus ~1.25 ms per row checked; Basalt on an RTX 5070 Ti (similar memory
 speed) runs ~7 ms rounds at 2.2 tokens a round. The gap is the round cost, so the next items cut it.
 
+Profiling the same day (LOG.md "Where a round's time goes"): a round is ~80% kernel time at the clock cap, no opt-in
+switch helps, and rocprofv3 cannot time the graph's kernels.
+
 We will try these next:
-1. The 4 -> 5 row step (+1.7 ms, the others ~1.1): `GRP_NC = 4` in the grouped expert kernels, a per-stage profile
-   (`STRATA_VERIFY_PROFILE=1`) at 4 and 5 rows.
+1. A per-kernel profile that can be trusted: a debug build that launches the verify window's kernels one by one (no
+   graph), or GPU timestamps written by the kernels; then the biggest kernels at 4, 5 and 8 rows.
 2. Drafter time: lixius/Strata-rdna3's 3-tier draft head and fused drafter kernels (drafting 1.92 -> 1.60 ms on a
    gfx1100); `STRATA_DF2_TIMING=1` first, to see how much of the 1.7 ms is host time.
 3. Strata-rdna3 #35 (a crash saving a parked conversation past 65,536 cells, `--kv-grow`): reproduce it.
