@@ -18,7 +18,7 @@
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 D=${D:-$HOME/work/rdna3/data}; U=${U:-$D/up1208}; M=$D/models/Qwen4-35B-A3B
-EXE=${EXE:-$HERE/build-q4lite/strata}; PORT=${PORT:-8080}; CTX=${CTX:-262144}; KVGROW=${KVGROW:-1}; OWN=${OWN:-1}
+EXE=${EXE:-$HERE/build-q4lite/strata}; HOST=${HOST:-127.0.0.1}; PORT=${PORT:-8080}; CTX=${CTX:-262144}; KVGROW=${KVGROW:-1}; OWN=${OWN:-1}
 PLEIO=${PLEIO:-ram}; XENV=${XENV:-}; DRAFT=${DRAFT:-agent}
 DF2_AGENT=https://huggingface.co/dari-ai/Qwen4-35B-A3B-DFlash2-Agent/resolve/3c4b6387b3e90fd0bf0cf4b1fbb0a6ae4d26d8f9   # Apache-2.0
 case "$DRAFT" in
@@ -104,10 +104,10 @@ case "${1:-serve}" in
     [ -n "${TUNER:-}" ] && "$TUNER" tune
     [ -x "$EXE" ] || { echo "no engine binary at $EXE; build it first: $0 setup"; exit 1; }
     [ -s "$DRAFT" ] || { echo "no drafter pack at $DRAFT: $0 setup makes the agent one (or DRAFT=stock)"; exit 1; }
-    cd "$HERE"; nohup "$PY" -m serve.server --engine strata --config "$CFG" --port "$PORT" --no-api-key > "$LOGS/qwen4-q4km-$PORT.log" 2>&1 &
+    cd "$HERE"; nohup "$PY" -m serve.server --engine strata --config "$CFG" --host "$HOST" --port "$PORT" --no-api-key > "$LOGS/qwen4-q4km-$PORT.log" 2>&1 &
     SRV=$!
     for _ in $(seq 1 100); do
-      curl -s -m 2 "http://127.0.0.1:$PORT/health" 2>/dev/null | grep -qi 'ok\|ready' && { echo "serving http://127.0.0.1:$PORT/v1 (log $LOGS/qwen4-q4km-$PORT.log)"; exit 0; }
+      curl -s -m 2 "http://127.0.0.1:$PORT/health" 2>/dev/null | grep -qi 'ok\|ready' && { echo "serving http://$HOST:$PORT/v1 (log $LOGS/qwen4-q4km-$PORT.log)"; exit 0; }
       kill -0 "$SRV" 2>/dev/null || { echo "the server exited while starting; last lines of $LOGS/qwen4-q4km-$PORT.log:"; tail -5 "$LOGS/qwen4-q4km-$PORT.log"; exit 1; }
       sleep 3
     done
