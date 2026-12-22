@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # strata-rdna3.sh — install, run and benchmark the RDNA3 Strata fork (nicejunjie/Strata-rdna3) on one RX 7900 XTX.
-# Usage: ./strata-rdna3.sh install | mtp4 | serve | perf | stop | status | monitor | speed | quality | tune | patch | build | bench [lengths] | uninstall
-#        ./strata-rdna3.sh qwen4 [setup|serve|stop]           Qwen4-35B-A3B UD-Q4_K_M on the q4_lite engine (rdna3/qwen4-q4km.sh; also `q4km`)
+# Usage: ./strata-rdna3.sh [setup|serve|perf|stop|status|monitor|tune]   Qwen4-35B-A3B UD-Q4_K_M, the main model (also `qwen4 ...`)
+#        ./strata-rdna3.sh flashnext install | mtp4 | serve | perf | quality | patch | build | bench [lengths]   Qwen3.8-Flash-Next
 #        ./strata-rdna3.sh iq4xs [setup|build|serve|bench]    the earlier QWEN4_35B engine on UD-IQ4_XS (branch main-pre-upstream)
 #        ./strata-rdna3.sh qwen4 [setup|build|serve|bench]   Qwen4-35B-A3B (README "Qwen4-35B-A3B"); or SETUP=qwen4-1gpu with any command
 # Env: FAST MTP HNORM DVOCAB CUMX CTX HOST PORT SETUP GPUS TUNE SCLK MCLK VO WATTS EPP BOOST, XENV/XARGS (engine overrides), NAME/REPEATS (bench)
@@ -13,11 +13,22 @@ R=${R:-$HOME/work/rdna3}                               # everything of the fork 
 SRC=${SRC:-$R/engine}                  # engine source, build, .venv
 D=${D:-$R/data}                        # models/ packs/ mtp/ for the fork
 OLD=${OLD:-$HOME/.local/share/strata/Strata-data}      # the stock Strata data folder (models reused, never moved)
+SETUP_GIVEN=${SETUP:+1}                                # SETUP from the environment wins over the routing below
 SETUP=${SETUP:-iq3-1gpu}                               # rdna3/configs/<SETUP>.json (qwen4-1gpu: Qwen4-35B-A3B)
 NEWSRC=${NEWSRC:-$([ -x "$R/engine-main/rdna3/qwen4-q4km.sh" ] && echo "$R/engine-main" || echo "$SRC")}   # a second checkout of main beside an older $SRC, else $SRC
 # this repo's main since 2026-12-08: Strata-rdna3's q4_lite engine (UD-Q4_K_M)
 # `qwen4 setup|serve|stop` is the q4_lite engine since 2026-12-08; `iq4xs ...` is the earlier QWEN4_35B engine on UD-IQ4_XS
 # (branch main-pre-upstream in $SRC: 131K window, steps 5 and 6)
+# Qwen4-35B-A3B is the main model since 2026-12-22: plain `setup`, `serve`, `perf` (and no command) start it on the q4_lite
+# engine. Qwen3.8-Flash-Next (supported since 2026-11-20) is `flashnext <command>` on the earlier engine in $SRC: `flashnext
+# install` downloads its ~82 GB and builds the pack (its files are not kept on the maintainer's PC since 2026-12-22).
+FLASHNEXT=0; [ "${1:-}" = flashnext ] && { FLASHNEXT=1; shift; set -- "${@:-serve}"; }
+if [ "$FLASHNEXT" = 0 ] && [ -z "$SETUP_GIVEN" ]; then
+  case "${1:-serve}" in
+    setup|serve) set -- qwen4 "${1:-serve}" ;;
+    perf) export SCLK=2945 MCLK=1250 VO=0; set -- qwen4 serve ;;   # opt-in: the card's stock clock limit at the 294 W cap
+  esac
+fi
 case "${1:-} ${2:-serve}" in "qwen4 setup"|"qwen4 serve"|"qwen4 stop") shift; set -- q4km "${@:-serve}" ;; esac
 [ "${1:-}" = iq4xs ] && { shift; set -- qwen4 "$@"; }
 [ "${1:-}" = qwen4 ] && { SETUP=qwen4-1gpu; shift; set -- "${@:-serve}"; }   # `./strata-rdna3.sh qwen4 serve` = SETUP=qwen4-1gpu
@@ -304,7 +315,7 @@ uninstall() {
 case "${1:-}" in
   q4km)   # Qwen4-35B-A3B UD-Q4_K_M on Strata-rdna3's q4_lite engine: ./strata-rdna3.sh q4km setup|serve|stop
     shift; case "${1:-serve}" in serve) stop_all ;; stop) stop_all; exit ;; esac
-    PY="$SRC/.venv/bin/python" TUNER="$0" D="$D" PORT="$PORT" LOGS="$R/logs" exec "$NEWSRC/rdna3/qwen4-q4km.sh" "${1:-serve}" ;;
+    PY="$SRC/.venv/bin/python" TUNER="$0" D="$D" HOST="$HOST" PORT="$PORT" LOGS="$R/logs" exec "$NEWSRC/rdna3/qwen4-q4km.sh" "${1:-serve}" ;;
   install) install ;;
   setup) [ "$QWEN4" = 1 ] && qwen4_setup || { echo "setup is for Qwen4 (./strata-rdna3.sh qwen4 setup); Flash-Next: install"; exit 1; } ;;
   mtp4) mtp4 ;;

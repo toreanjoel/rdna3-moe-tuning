@@ -6,7 +6,7 @@ the correctness checks, [TABLE.md](TABLE.md) and `img/` for every result.
 
 | tok/s | decode English 4K / 32K | decode code 4K / 32K | prompt English 4K / 32K |
 |---|---|---|---|
-| Qwen3.8-Flash-Next IQ3_S (unchanged, byte-identical to before the port) | 138 / 124 | 158 / 152 | 1,904 / 3,594 |
+| Qwen3.8-Flash-Next IQ3_S (earlier engine, last measured 2026-12-05; files not on this PC since 2026-12-22) | 138 / 124 | 158 / 152 | 1,904 / 3,594 |
 | Qwen4-35B-A3B UD-IQ4_XS, llama.cpp v1.1.1 + MTP | 97 / 90 | 113 / 99 | 2,703 / 2,307 |
 | **Qwen4-35B-A3B UD-IQ4_XS, this engine** (DFlash2 drafts, [DFLASH.md](DFLASH.md)), 2026-12-06, step 6 (mean of five 5-repeat runs) | **224 / 224** | **292 / 264** | 3,959 / 5,036 |
 | the same at temperature 1, top-p 0.95, top-k 20 (the server's default since 2026-12-06) | 213 / 217 | 278 / 264 | |
@@ -17,7 +17,22 @@ the correctness checks, [TABLE.md](TABLE.md) and `img/` for every result.
 Short prompts on IQ4_XS: code ~300-330 tok/s, prose ~220-225 (CLI quick test, DFlash2). Several chats at once (`--batch`,
 MTP drafts) reach ~245 tok/s in total.
 
-## Where we stopped, 2026-12-18 (pick up here)
+## Where we stopped, 2026-12-22 (pick up here)
+
+`main` = Strata-rdna3 73d90312 (2026-12-21) merged on top of the 12-18 state (LOG.md "Strata-rdna3 of 2026-12-21
+merged ..."). Server, greedy: 229 / 214 English, 263 / 287 code; temperature 1: 220 / 217, 268 / 237 (+0.3-0.8% over
+before; the CLI's fixed 8-row rounds gain 4-8%). Qwen4 is the main model: `./strata-rdna3.sh serve` starts it.
+Flash-Next is `./strata-rdna3.sh flashnext install|serve`; its files are no longer on this PC.
+
+What we will try next:
+1. **Re-measure the server's frozen cost shape** (`STRATA_SPEC_SHAPE`, `STRATA_SPEC_COST_LOG=1` prints the measured
+   table). The shape was measured before the 8-column fix, so the window rule may now undervalue 8-row rounds. A/B as
+   on 12-22 (`~/work/rdna3/bench/up1222-ab/ab.sh`).
+2. **HumanEval speed before/after the merge** (`rdna3/heval_speed.py`): short code prompts run long rounds, so they
+   should show more of the CLI's gain than xbench did.
+3. The earlier list below (cheaper verify rows first).
+
+## Where we stopped, 2026-12-18
 
 `main` as on 2026-12-17, plus the agent drafter as the default (dari-ai's DFlash2-Agent, Apache-2.0; LOG.md "The agent
 drafter ..."): +5-9% on tool-call turns, +2-4% on chat at temperature 1, the same answers. Server, greedy: 228 / 212

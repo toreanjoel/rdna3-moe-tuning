@@ -1,38 +1,49 @@
 # AGENTS.md
 
-rdna3-moe-tuning runs big mixture-of-experts models on **one AMD RX 7900 XTX** (24 GB, gfx1100, ROCm, Linux):
-Qwen4-35B-A3B (UD-IQ4_XS and UD-Q5_K_M) and Qwen3.8-Flash-Next (IQ3_S). It is built on the Strata engine and its
-RDNA3 port, trimmed to what this box uses. Parts:
+rdna3-moe-tuning runs **Qwen4-35B-A3B** (Unsloth UD-Q4_K_M) on **one AMD RX 7900 XTX** (24 GB, gfx1100, ROCm 7.2,
+Linux). Since 2026-12-08 `main` is [Strata-rdna3](https://github.com/nicejunjie/Strata-rdna3)'s tree (its `q4_lite`
+engine) with this repo's setup, launcher and measured log on top, trimmed to what this box uses. Parts:
 
-- **The engine** (`src/`, `include/`; RDNA3 kernels in `src/kernels/cuda/`, built as HIP). One source tree, two
-  binaries: `engine/strata` (Flash-Next shape) and `engine/strata-qwen4-35b` (Qwen4 shape, `STRATA_GEOMETRY`).
+- **The engine** (`src/`, `include/`; RDNA3 kernels in `src/kernels/cuda/`, built as HIP): `build-q4lite/strata`
+  (`-DSTRATA_GEOMETRY=q4_lite`, built by `rdna3/qwen4-q4km.sh setup`).
 - **The server** (`serve/`): OpenAI- and Anthropic-compatible API. It imports `strata_control/` and `strata_cli/`,
   so those stay.
-- **This project's scripts** (`rdna3/`): model configs, run / benchmark / quality scripts, the launcher snapshot.
-- **Tools** (`tools/`): model conversion, packing, MTP head, quality comparison.
-- `setup.py` / `setup.sh`: the from-source installer that `strata-rdna3.sh install` calls (HIP backend only here).
+- **This project's scripts** (`rdna3/`): `qwen4-q4km.sh` (setup and serve), benchmark and quality scripts, the
+  launcher snapshot (`rdna3/launcher/`).
+- **Tools** (`tools/`): model conversion, packing, drafter packs, quality comparison.
+- `setup.py` / `setup.sh`: the from-source installer that `strata-rdna3.sh flashnext install` calls (HIP backend only here).
+
+**Qwen3.8-Flash-Next** was this project's first model, supported since 2026-11-20. Qwen4-35B-A3B has been the main model
+since 2026-12-05. Flash-Next runs on the earlier engine (branch `main-pre-upstream`, checked out at
+`~/work/rdna3/engine`; its `.venv` is the Python both engines use). Its files are not kept on the maintainer's PC since
+2026-12-22: `./strata-rdna3.sh flashnext install` downloads them (~82 GB) and builds the pack. The Flash-Next code in
+`main` comes from Strata-rdna3 and stays, so merges from upstream stay clean.
 
 ## Running it
 
-From `~/work/rdna3` (the launcher sits next to `engine/`, `data/` and `logs/`; see [README.md](README.md)):
+From `~/work/rdna3` (the launcher sits next to `engine/`, `engine-main/`, `data/` and `logs/`; see [README.md](README.md)):
 
 ```sh
-./strata-rdna3.sh qwen4 serve                  # Qwen4-35B-A3B IQ4_XS
-SETUP=qwen4q5-1gpu ./strata-rdna3.sh serve     # Qwen4-35B-A3B Q5_K_M
-./strata-rdna3.sh serve                        # Qwen3.8-Flash-Next
+./strata-rdna3.sh setup                        # once: Qwen4-35B-A3B UD-Q4_K_M (download, convert, pack, build)
+./strata-rdna3.sh serve                        # the GPU tune, then the server (the same as `qwen4 serve`)
 ./strata-rdna3.sh stop | status | monitor
+./strata-rdna3.sh iq4xs serve                  # the earlier engine on UD-IQ4_XS (131K context, main-pre-upstream)
+./strata-rdna3.sh flashnext install | serve    # Qwen3.8-Flash-Next on the earlier engine
 ```
 
-All serve `http://127.0.0.1:8080/v1`; only one model fits on the card at a time. Keep the server on `127.0.0.1`.
+All serve `http://127.0.0.1:8080/v1`; only one model fits on the card at a time. Keep the server on `127.0.0.1`
+(`HOST=0.0.0.0` only when the owner asks for the LAN).
 The default GPU tune is core <= 2,300 MHz, 294 W cap, stock VRAM clock (1,250 MHz) and stock voltage. Do not add an
 undervolt or a VRAM overclock by default: the old -50 mV / 1,400 MHz tune failed on 2026-12-07 (LOG.md).
 
 ## Changing this project
 
-- Every speed claim is measured: `REPEATS=5 rdna3/q4ab.sh` (or `rdna3/xbench.py`), recorded in
-  `docs/rdna3-log/results.jsonl` and written up in `docs/rdna3-log/LOG.md`. Adopt only what the 5-run benchmark confirms.
-- A change that alters outputs needs the llama.cpp quality check; a change to shared code needs the Flash-Next
-  byte-identity check. Both are described in [docs/rdna3-log/NEXT.md](docs/rdna3-log/NEXT.md).
+- Every speed claim is measured: `rdna3/xbench.py` (5 repeats) against fresh servers in alternating A/B pairs, at
+  greedy and at temperature 1, recorded in `docs/rdna3-log/results.jsonl` and written up in `docs/rdna3-log/LOG.md`.
+  Adopt only what the benchmark confirms. A kernel A/B belongs in the CLI, which replays the same tokens.
+- A change that alters outputs needs the llama.cpp quality check ([docs/rdna3-log/NEXT.md](docs/rdna3-log/NEXT.md)).
+  The Flash-Next byte-identity check applies to `main-pre-upstream` only: on `main` the Flash-Next build is
+  Strata-rdna3's and has not been checked here since 2026-12-08.
 - Charts use `docs/rdna3-log/chartstyle.py` (this engine blue, baselines grey, light + dark PNGs).
 - Keep the docs' style: plain words, short sentences, measured numbers with what they were measured on.
 - Work goes on `main`; one project serves every model. The upstream Windows / Mac / Intel / app / packaging parts

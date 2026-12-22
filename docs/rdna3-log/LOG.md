@@ -1069,3 +1069,65 @@ Command line, prose, the agent drafter, full windows (`--draft-conf 0`), 288 min
 - A long reply is faster than the 256-token benchmark: 4,096 tokens of prose at 290 tok/s (3.23 tokens a round).
 
 Scripts: `~/work/rdna3/bench/fast1216/` (`prof.sh`, `profsum.py`, `wall.sh`, `sw-ab.sh`, `busy.sh`).
+
+## Strata-rdna3 of 2026-12-21 merged; Qwen4 is the main model, Flash-Next files off this PC, 2026-12-22
+
+Strata-rdna3 `main` 73d90312 (90 commits since b69cf817) merged: on a side branch first (`upstream-1222`, merge commit
+0491292d), then fast-forwarded onto `main`. Only README.md conflicted (kept ours); none of the removed folders came back.
+Most of the 90 commits are for two cards or `--batch`. The one-card ones:
+
+- **8-column GEMVs at unroll 1** (9c0811ee): the compiler had dropped the unroll-2 loop in the 8-column Q6_K / K-quant
+  kernels, 2.5x slower. It matters on every 8-row verify round (the Q6_K output head: 1,975 -> 813 µs a round).
+- **Virtual slots for experts the cache never held** (352ec7f2): on one XTX with ~20 MB less free VRAM the cache held
+  10,236 of 10,240 experts and every round took the slow path (their code 4K: 294 -> 326 tok/s). Not our case: both
+  builds hold 10,240 of 10,240 here, at the server's 256K window with `--kv-grow` (CLI start lines).
+- **#35 fixed** (cdd3b97a): the crash in `conversation_kv_save` after a conversation past 65,536 cells. It was an open
+  risk at our 256K default.
+- **The expert arena is locked in RAM as it faults in** (8833a8fd): the kernel no longer moves it, which stalled every
+  queue for 0.4-1.4 s at random. It needs a locked-memory limit; `ulimit -l` is unlimited on this PC.
+- **Frozen draft-policy costs in the server** (2975cbd5): the window rule uses a fixed cost shape instead of measured
+  round times, so the same request gives the same reply.
+- DFlash2 draft head prefix 131,072 rows by default (8565bdd2). Measured on 2026-12-17 here as code-only; it comes as
+  part of the merge.
+
+A/B, one RX 7900 XTX at 2,300 MHz / 294 W, UD-Q4_K_M, agent drafter, `--kv-grow` 256K (`~/work/rdna3/bench/up1222-ab/`:
+`run.sh`, `ab.sh`, `cli.sh`, `summary.txt`):
+
+| CLI, 512 tokens, fixed `--spec 8 --draft-conf 0.35` | main before | merged | |
+|---|---|---|---|
+| code | 319.5 / 323.3 | 346.2 / 346.0 | +7.6%, same tokens (5e1832ba) |
+| prose | 257.6 / 257.0 | 267.7 / 268.0 | +4.0%, same tokens (37d82bc6) |
+
+| server tok/s, 3 fresh-server runs each, alternating | English 4K | English 32K | code 4K | code 32K |
+|---|---|---|---|---|
+| greedy, before | 227.9 | 212.7 | 261.6 | 284.9 |
+| **greedy, merged** | **228.8** (+0.4%) | **213.7** (+0.5%) | **263.0** (+0.5%) | **286.6** (+0.6%) |
+| temp 1, before | 219.1 | 216.6 | 266.0 | 235.7 |
+| **temp 1, merged** | **220.4** (+0.6%) | **217.2** (+0.3%) | **268.0** (+0.8%) | **237.0** (+0.6%) |
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/merge1222-dark.png">
+  <img src="img/merge1222-light.png" alt="Qwen4-35B-A3B server decode before and after the Strata-rdna3 12-21 merge, greedy and temperature 1">
+</picture>
+
+- **Every one of the 24 server pairs was faster, but only by 0.3-0.8%.** Prompt reading is level. No GPU errors.
+- **Why the server gains less than the CLI:** the 8-column fix pays only on 8-row rounds. The CLI's short prompts
+  accept long drafts, so they run many of those. The server's window rule picks shorter rounds on these prompts.
+- The server suite: 1 failure, 15 skipped (1,161 tests), the same as before the merge
+  (`test_reasoning_loop_recovery ... frozen_cohort_sampler`, which fails on the 12-17 tree too).
+- Main's rebuilt binary gives the same CLI tokens (5e1832ba, 346 tok/s).
+
+**Qwen4 is the main model; Flash-Next is kept as an option.** Qwen3.8-Flash-Next was this project's first model
+(2026-11-20). Qwen4-35B-A3B has been the daily model since 2026-12-05, and it writes 1.7-1.9x faster here. Now:
+
+- The launcher's plain `setup`, `serve` and `perf` start Qwen4 (the same as `qwen4 ...`). Flash-Next is
+  `./strata-rdna3.sh flashnext install|serve|...` on the earlier engine; `SETUP=...` still wins. Launcher backup:
+  `~/work/rdna3/bench/strata-rdna3.sh.pre-qwen-default-20261222`.
+- Flash-Next files removed from this PC (248 GB): the IQ3_S GGUF (78 GB), its pack (49 GB), and its MTP training dumps
+  and extracted tensors in `data/mtp/` (121 GB). Kept: its trained draft heads `data/mtp/rt` and `rt-ft` (2.2 GB; they
+  were trained here and can't be downloaded). `flashnext install` downloads the model again (~82 GB) and builds the pack.
+- The Flash-Next code in `main` stays (it comes from Strata-rdna3; removing it would conflict on every merge).
+- README, AGENTS.md and the launcher's README say so. README numbers are now this A/B's merged rows.
+
+Charts: `main1222.py` (img/main-decode, img/main-prompt, img/merge1222). Rows: results.jsonl "Strata-rdna3 q4_lite
+12-22 (73d90312 merged)" and "... 12-18 main, A/B baseline of 12-22".
