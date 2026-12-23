@@ -4,10 +4,10 @@
 # setup, once (24 GB download; the 11.5 GB n-gram table is shared with UD-IQ4_XS when that is already there): the Unsloth
 # UD-Q4_K_M GGUF, its 40-layer trunk view (tools/qwen4_split_gguf.py, from Strata), the pack, the all-experts profile,
 # the DFlash2 drafter pack and its full draft vocabulary, and the q4_lite engine.  Idempotent.
-# Env: D (data folder: models/ packs/), U (converted files, default $D/up1208), EXE, PORT, CTX (the window, default 262144),
+# Env: D (data folder: models/ packs/), U (converted files, default $D/up1208), EXE, PORT, CTX (the window, default 131072),
 # KVGROW (default 1 = --kv-grow: the K/V starts small and grows on demand up to CTX, so every expert stays on the card and
 # short prompts run at full speed; measured here to 256K. Strata-rdna3 runs one card to 1048576 but reports a host-memory
-# fault on a few one-card prompts over ~500K, so the default stops at 256K. KVGROW=0 CTX=65536 is the fixed 64K window),
+# fault on a few one-card prompts over ~500K, so stay at CTX=262144 or below. KVGROW=0 CTX=65536 is the fixed 64K window),
 # OWN (1 = own-packet dispatch, 0 = hipGraphLaunch), PLEIO (where the 11.5 GB n-gram table is read from each round: ram (default,
 # locks it in RAM: +4-6% decode measured 2026-12-17, same tokens) or direct (the SSD, frees the RAM)), XENV (extra engine env,
 # "K=V K2=V2"), DRAFT (the DFlash2 drafter: agent (default, dari-ai's agent-tuned one: +5-9% on tool-call turns, +2% at temperature 1,
@@ -15,15 +15,15 @@
 # server's packages and numpy), GGUF_PY (llama.cpp's gguf-py, v1.1.1 or newer), DF2_URL (folder URL holding the Qwen4
 # DFlash2 model.safetensors and config.json, when they are not already in $D/models/Qwen4-35B-A3B/dflash2), ROCWMMA
 # (rocWMMA's library/include), TUNER (a script run as `$TUNER tune` before the server starts, e.g. the power-cap launcher).
-# VISION (off (default) | on: read pictures and screenshots on the CPU, text keeps its full speed | gpu: on the card, ~1 s a picture but text at
-# about half speed, its 1.4 GB pushes ~1,000 experts out to RAM (2026-12-23); `VISION=on setup` fetches the 0.9 GB picture file and builds the
+# VISION (off | on (default): read pictures and screenshots on the CPU, text keeps its full speed | gpu: on the card, ~1 s a picture but text at
+# about half speed, its 1.4 GB pushes ~1,000 experts out to RAM (2026-12-23); `setup` fetches the 0.9 GB picture file and builds the
 # readers), VISION_TOKENS (the most tokens a picture may take: 1024 (default) ~5 s for a 1080p screen, 2048 ~15 s and its full detail).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 D=${D:-$HOME/work/rdna3/data}; U=${U:-$D/up1208}; M=$D/models/Qwen4-35B-A3B
-EXE=${EXE:-$HERE/build-q4lite/strata}; HOST=${HOST:-127.0.0.1}; PORT=${PORT:-8080}; CTX=${CTX:-262144}; KVGROW=${KVGROW:-1}; OWN=${OWN:-1}
+EXE=${EXE:-$HERE/build-q4lite/strata}; HOST=${HOST:-127.0.0.1}; PORT=${PORT:-8080}; CTX=${CTX:-131072}; KVGROW=${KVGROW:-1}; OWN=${OWN:-1}
 PLEIO=${PLEIO:-ram}; XENV=${XENV:-}; DRAFT=${DRAFT:-agent}
-VISION=${VISION:-off}; VISION_TOKENS=${VISION_TOKENS:-1024}; MMPROJ=$M/mmproj-Qwen4-35B-A3B-BF16.gguf; READER=$HERE/build-vision/bin/strata-vision; READER_HIP=$HERE/build-vision-hip/bin/strata-vision-hip
+VISION_ASKED=${VISION:-}; VISION=${VISION:-on}; VISION_TOKENS=${VISION_TOKENS:-1024}; MMPROJ=$M/mmproj-Qwen4-35B-A3B-BF16.gguf; READER=$HERE/build-vision/bin/strata-vision; READER_HIP=$HERE/build-vision-hip/bin/strata-vision-hip
 case "$VISION" in on|gpu|off) ;; *) echo "VISION is on, gpu or off"; exit 2 ;; esac
 DF2_AGENT=https://huggingface.co/dari-ai/Qwen4-35B-A3B-DFlash2-Agent/resolve/3c4b6387b3e90fd0bf0cf4b1fbb0a6ae4d26d8f9   # Apache-2.0
 case "$DRAFT" in
@@ -129,7 +129,10 @@ case "${1:-serve}" in
   config) config ;;
   stop) stop ;;
   serve)
-    [ "$VISION" = off ] || [ -s "$MMPROJ" -a -x "$READER" -a \( "$VISION" = on -o -x "$READER_HIP" \) ] || { echo "no picture reader yet: VISION=on $0 setup"; exit 1; }
+    if [ "$VISION" != off ] && ! [ -s "$MMPROJ" -a -x "$READER" -a \( "$VISION" = on -o -x "$READER_HIP" \) ]; then
+      [ -z "$VISION_ASKED" ] || { echo "no picture reader yet: VISION=$VISION $0 setup"; exit 1; }
+      echo "no picture reader yet, starting with text only ($0 setup adds it)"; VISION=off
+    fi
     stop; config >/dev/null
     [ -n "${TUNER:-}" ] && "$TUNER" tune
     [ -x "$EXE" ] || { echo "no engine binary at $EXE; build it first: $0 setup"; exit 1; }

@@ -31,7 +31,8 @@ The engine is **[Strata-rdna3](https://github.com/nicejunjie/Strata-rdna3)** by 
 | 🛠️ **Tool-call turns** | 249 tok/s, 259 with thinking on (median of 89 / 45 turns replayed from real coding-tool sessions, temperature 1) |
 | 📖 **Prompt reading** | 5,760 / 6,400 tok/s (4K / 32K) |
 | 🏎️ **Short code prompts** | 472 tok/s greedy, 453 at temperature 1 (median of 20 HumanEval prompts, thinking off: the test most speed posts use) |
-| 📏 **Context** | 256K; the window grows as needed, so short prompts keep full speed (185 / 218 tok/s at 256K) |
+| 📏 **Context** | 128K by default, `CTX=262144` for 256K; the window grows as needed, so short prompts keep full speed (185 / 218 tok/s at 256K) |
+| 🖼️ **Pictures** | reads screenshots, photos and charts (on by default, on the CPU: ~5 s for a full 1080p screenshot, text speed unchanged); `VISION=off` turns it off |
 | ⚡ **Power** | capped at 294 W, stock voltage |
 | 🔌 **API** | OpenAI and Anthropic compatible, `http://127.0.0.1:8080/v1` |
 

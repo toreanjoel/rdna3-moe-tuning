@@ -1217,7 +1217,7 @@ stock package (23.8 against 23.6 tok/s, CLI).
   26.6 and 26.9 tok/s against 26.7: inside the noise of single CLI runs. Not checked on the server yet.
 - Tried and removed: the same kernel fetching its next step early, 24.2 against 26.2 tok/s. `HIP_FORCE_DEV_KERNARG=1`: no change; 0: slower.
 
-### 2026-12-23: Qwen4 reads pictures (`VISION=on`, off by default)
+### 2026-12-23: Qwen4 reads pictures (`VISION=on`)
 
 Unsloth's `mmproj-BF16.gguf` (0.9 GB) through `strata-vision`, built from llama.cpp v1.1.1 (the engine's older pinned copy does not know the
 qwen4 tokenizer). 128K window, server, temperature 1, 900-token answers, 3 runs each, one server start per setting:
@@ -1234,3 +1234,5 @@ qwen4 tokenizer). 128K window, server, temperature 1, 900-token answers, 3 runs 
   its output matches (cosine mean 0.99996, lowest 0.9956).
 - Four questions on two made-up screenshots (error text, 15 px code, bar chart): 4 of 4 right with the card, 8 of 8 (asked twice) with the CPU.
   Real screenshots are not tested yet.
+- Default since the same day, at the owner's request, with a 128K window (was 256K; `CTX=262144` brings it back). Without the reader's files the
+  server starts with text only and says so.
