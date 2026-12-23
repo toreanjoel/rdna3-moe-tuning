@@ -1131,3 +1131,81 @@ A/B, one RX 7900 XTX at 2,300 MHz / 294 W, UD-Q4_K_M, agent drafter, `--kv-grow`
 
 Charts: `main1222.py` (img/main-decode, img/main-prompt, img/merge1222). Rows: results.jsonl "Strata-rdna3 q4_lite
 12-22 (73d90312 merged)" and "... 12-18 main, A/B baseline of 12-22".
+
+## DeepSeek-V4.1-Flash-1214 on the same card, 2026-12-23 (a trial; nothing adopted)
+
+[DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) (763B, 384 experts a layer, 6
+active, MIT) as a possible replacement for Qwen3.8-Flash-Next. Files: ISTA-DASLab GSQ-RCO IQ1_S (1.50 bpw, 103.8 GB), its
+Engram table (110.6 GB, read from the SSD) and DSpark drafter (8.5 GB), sha256 checked. Engine: the stock Strata 0.2.39
+package for RX 7900 (strata-dsv41 0.1.91), not this repo's: ours is the October DeepSeek path and reads only packs. 0.2.39's
+setup names files that do not exist (Strata #11061), so the server was started directly. 64K window, thinking off, vision off,
+the default tune (2,300 MHz, 294 W).
+
+| server, 2 repeats, decode tok/s (4K / 32K) | English | code | prompt reading (English) |
+|---|---|---|---|
+| DSpark on, greedy | 21.1 / 25.4 | 25.6 / 27.6 | 300 / 943 |
+| DSpark off, greedy | 25.5 / 24.1 | 24.4 / 24.5 | 422 / 1,009 |
+| DSpark on, temp 1 (4K only) | 21.5 | 23.0 | 420 |
+| DSpark off, temp 1 (4K only) | 23.4 | 24.5 | 513 |
+| Qwen3.8-Flash-Next IQ3_S, greedy (12-05) | 137.8 / 124.4 | 158.2 / 152.4 | 1,904 / 3,594 |
+
+- 5-7x slower than Flash-Next at writing, 3.5-6x at reading prompts. All 24 requests returned the three codes.
+- DSpark is a draw here: 70-88% of drafts are accepted, but its weights push the experts outside VRAM from 81 GB (all fit in
+  RAM) to 90 GB (a 79 GB RAM store, the rest from the SSD). Its speeds were still rising from repeat to repeat.
+- RAM: with DSpark off, 8.9 GB of 92 GB was left available.
+- Quality was not measured here. Published, full-size models (Artificial Analysis): Terminal-Bench 4.1 53.0% vs 24.2% for
+  Flash-Next, FrontierCode 2.0 28.4% vs 27.1%. ISTA's card: IQ1_S keeps 98.9% of the base on AIME25 / GPQA / LiveCodeBench.
+- GPU fault: the first start failed ("zeroing 1 MiB on CUDA0 failed"). The card had come out of runtime power-off with DMCUB
+  and MES errors; the driver reset it 47 s later by itself. No errors in the runs above.
+
+Chart: `dsv41_1223.py` (img/dsv41). Scripts and logs: `~/work/rdna3/bench/dsv41-1223/` (`srv.sh on|off`, `ab.sh`). Model
+files: `~/work/rdna3/data/models/DeepSeek-V4.1-Flash-1214/` (223 GB).
+
+### Where DeepSeek 1214's time goes, 2026-12-23 (CLI, greedy, one run each: leads, not adopted results)
+
+| CLI, short code prompt, 160-256 tokens | tok/s | experts found in VRAM |
+|---|---|---|
+| DSpark off | 23.6 | 49% |
+| DSpark off + usage profile (`--expert-profile`, built on two other prompts) | **31.5** | 71% |
+| DSpark on | 14.4 | 24% |
+| DSpark on + profile, no RAM store (`--mmap-experts on --ssd-cache 0`) | 22.5 | 48% |
+| the same, `DS4_DSPARK_CONF=0.8` | 24.7 | 48% |
+
+- DSpark off, ~42 ms a token: ~22 ms is the CPU lane. Fit over three runs: ~0.2 ms per expert missed in VRAM + ~17.6 ms fixed.
+- **On the server the profile gives nothing at 4K / 32K** (2 repeats: English 25.8 / 24.0, code 24.5 / 24.6; temp 1 23.7 / 24.3,
+  against 25.5 / 24.1, 24.4 / 24.5; 23.4 / 24.5 without). Not explained yet; suspect: reading a long prompt changes what VRAM holds.
+- DSpark's RAM store has fixed 10.3 MB slots for ~6.6 MB experts: 7,659 of 13,341 fit, ~100 MB a token from the SSD.
+- No effect: `DS4_STORE_FLOOR_GB=2`, `STRATA_DS4_RAM_SKIP_W=0.05` (it left out 0.9% of experts).
+Scripts: `bench/dsv41-1223/cli.sh`, `mkids2.py`, `prof.bin`; logs `cli-*.log`, `xb-offprof-*.txt`.
+
+### DeepSeek 1214 on this repo's own build, and expert placement by recent use, 2026-12-23
+
+`dsv41/` is Strata 0.2.39's DeepSeek engine (MIT), with its own copies of the shared code: Qwen4's build uses none of it. Build:
+`rdna3/build-dsv41.sh`; start: `./strata-rdna3.sh deepseek serve`. Its 4 unit tests pass; the unchanged build matches the
+stock package (23.8 against 23.6 tok/s, CLI).
+
+| server, 2 repeats, decode tok/s | English 4K / 32K | code 4K / 32K | temp 1, 4K: English / code |
+|---|---|---|---|
+| stock package, DSpark off | 25.5 / 24.1 | 24.4 / 24.5 | 23.4 / 24.5 |
+| this build + the settings below | **29.0 / 29.5** | **28.9 / 28.4** | **29.8 / 28.9** |
+
+- Cause: a 4K prompt added ~23,000 uses a layer to the cache's counts, against 6 a written token; counts halved only every
+  ~1,700 tokens; and at most 8 experts moved at once, a limit it was always at (1,584 moves in 200 tokens).
+- Settings: `STRATA_DS4_PROMPT_HEAT=128` and `STRATA_DS4_HEAT_HL=128` (new), `DS4_CACHE_BONUS=0.5`, `DS4_CACHE_INFLIGHT=32`.
+  Experts found in VRAM on the 4K code prompt: 48% -> 69%.
+- Offline (`sim.py`, `sim2.py`, traces of held-out sessions): a fixed placement from a profile gives 34-70%; following recent use
+  74-76% at 10-16 moves a token.
+- DSpark with the same settings: 21.0 tok/s on the 4K code prompt, against 26.8 with it off (CLI).
+- One server run against one, not the 5-repeat alternating pairs of the adoption rule. No answer-quality check was run: the
+  settings only move experts between the GPU and the CPU, whose arithmetic can differ in rounding.
+- Where DSpark's own experts live (CLI, 4K code prompt, 200 tokens, one run each, the settings above): in RAM 22.8 tok/s (21.0 in an
+  earlier run), all on the GPU (`DS4_DSPARK_VRAM=1`) 20.2, the 96 hottest a layer on the GPU (`DS4_DSPARK_HOT_EXP=96`) 16.9; DSpark off 26.8.
+  On the GPU they take 7.2 GB from the model's experts (2,425 -> 1,669 in VRAM, DSpark's 384 included).
+- The NVIDIA-only one-GPU path, turned on by hand (CLI, 4K code prompt, 200 tokens, one run each, DSpark off; base 27.1 and 27.5):
+  `DS4_IQ1S_ROWS=1` 27.0, `DS4_STREAM=1 DS4_STREAM_ZC=1` 26.1, those + `DS4_STREAM_WIN=1 DS4_LAND=1` 15.3, `DS4_RECENT=8` 27.3. Not
+  adopted: an expert takes 0.05-0.16 ms on the CPU and 0.21-0.36 ms streamed over PCIe. An IQ1_S expert costs the CPU ~3x a Q1_0 one.
+- Where a token's time goes now (`DS4_PROF=1`, same prompt, one run, 36.1 ms a token): attention 13.9 ms, waiting for the CPU lane 12.3,
+  routing + shared expert 5.3, experts on the GPU 4.4 (gate/up 2.1, down 2.4), between layers 0.2. So ~24 ms is GPU work: with no CPU wait
+  at all the limit is ~42 tok/s until that work gets shorter.
+- No gain (one run each, base 27.1-27.5): 8 CPU threads 23.7, 12 threads 26.0, `DS4_CACHE_INFLIGHT=16` 27.0. Giving layers with
+  costlier expert formats more VRAM: simulated only (`alloc.py`), 6.3 -> 6.0 ms of CPU time on held-out traces; not built.

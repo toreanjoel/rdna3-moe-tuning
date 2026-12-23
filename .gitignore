@@ -89,3 +89,5 @@ node_modules/
 /apps/host/docs/evidence/
 /apps/host/docs/checkpoints/
 rdna3/dflash/taps
+build-dsv41/
+build-dsv41.configure.log
