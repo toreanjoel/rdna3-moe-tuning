@@ -1216,3 +1216,21 @@ stock package (23.8 against 23.6 tok/s, CLI).
   the unit test. Bench (`kb/q5k.hip`) 7.5 -> 6.2 ms a token; in the engine attention 13.9 -> 13.5 ms and routing 5.34 -> 5.24. Decode
   26.6 and 26.9 tok/s against 26.7: inside the noise of single CLI runs. Not checked on the server yet.
 - Tried and removed: the same kernel fetching its next step early, 24.2 against 26.2 tok/s. `HIP_FORCE_DEV_KERNARG=1`: no change; 0: slower.
+
+### 2026-12-23: Qwen4 reads pictures (`VISION=on`, off by default)
+
+Unsloth's `mmproj-BF16.gguf` (0.9 GB) through `strata-vision`, built from llama.cpp v1.1.1 (the engine's older pinned copy does not know the
+qwen4 tokenizer). 128K window, server, temperature 1, 900-token answers, 3 runs each, one server start per setting:
+
+| Setting | 1080p screenshot | Code tok/s | Prose tok/s | Experts on the card |
+|---|---|---|---|---|
+| pictures off | - | 355-391 | 183-191 | 10,240 (all) |
+| `VISION=on` (CPU, 1,024 tokens a picture) | ~5 s | 367-394 | 182-193 | 10,240 |
+| `VISION=on VISION_TOKENS=2048` | ~15 s (reader alone) | not run | not run | not run |
+| `VISION=gpu` (2,048 tokens) | 1.4 s (whole answer) | 175-192 | 109-113 | 9,215 |
+
+- The card's reader halves text speed: its VRAM pushes about 1,000 experts out to RAM. The server's borrow-on-demand mode is NVIDIA only.
+- CPU reader: the AVX-512 build took 39 s for the full screenshot, because the reader turns its fast attention off there. The AVX2 build takes 15 s;
+  its output matches (cosine mean 0.99996, lowest 0.9956).
+- Four questions on two made-up screenshots (error text, 15 px code, bar chart): 4 of 4 right with the card, 8 of 8 (asked twice) with the CPU.
+  Real screenshots are not tested yet.

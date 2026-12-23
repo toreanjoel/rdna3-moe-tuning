@@ -15,11 +15,16 @@
 # server's packages and numpy), GGUF_PY (llama.cpp's gguf-py, v1.1.1 or newer), DF2_URL (folder URL holding the Qwen4
 # DFlash2 model.safetensors and config.json, when they are not already in $D/models/Qwen4-35B-A3B/dflash2), ROCWMMA
 # (rocWMMA's library/include), TUNER (a script run as `$TUNER tune` before the server starts, e.g. the power-cap launcher).
+# VISION (off (default) | on: read pictures and screenshots on the CPU, text keeps its full speed | gpu: on the card, ~1 s a picture but text at
+# about half speed, its 1.4 GB pushes ~1,000 experts out to RAM (2026-12-23); `VISION=on setup` fetches the 0.9 GB picture file and builds the
+# readers), VISION_TOKENS (the most tokens a picture may take: 1024 (default) ~5 s for a 1080p screen, 2048 ~15 s and its full detail).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 D=${D:-$HOME/work/rdna3/data}; U=${U:-$D/up1208}; M=$D/models/Qwen4-35B-A3B
 EXE=${EXE:-$HERE/build-q4lite/strata}; HOST=${HOST:-127.0.0.1}; PORT=${PORT:-8080}; CTX=${CTX:-262144}; KVGROW=${KVGROW:-1}; OWN=${OWN:-1}
 PLEIO=${PLEIO:-ram}; XENV=${XENV:-}; DRAFT=${DRAFT:-agent}
+VISION=${VISION:-off}; VISION_TOKENS=${VISION_TOKENS:-1024}; MMPROJ=$M/mmproj-Qwen4-35B-A3B-BF16.gguf; READER=$HERE/build-vision/bin/strata-vision; READER_HIP=$HERE/build-vision-hip/bin/strata-vision-hip
+case "$VISION" in on|gpu|off) ;; *) echo "VISION is on, gpu or off"; exit 2 ;; esac
 DF2_AGENT=https://huggingface.co/dari-ai/Qwen4-35B-A3B-DFlash2-Agent/resolve/3c4b6387b3e90fd0bf0cf4b1fbb0a6ae4d26d8f9   # Apache-2.0
 case "$DRAFT" in
   agent) DRAFT=$U/dflash2-pack/qwen4-35b-a3b-dflash2-dari-q8_0.pack ;;
@@ -60,12 +65,29 @@ setup() {
     -DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm -DCMAKE_PREFIX_PATH=/opt/rocm "-DCMAKE_HIP_FLAGS=--rocm-path=/opt/rocm --rocm-device-lib-path=/opt/rocm/amdgcn/bitcode" \
     ${ROCWMMA:+-DSTRATA_ROCWMMA_INCLUDE_DIR=$ROCWMMA} > "$LOGS/build-q4lite-configure.log" 2>&1 || { tail -20 "$LOGS/build-q4lite-configure.log"; exit 1; }
   nice cmake --build build-q4lite --target strata 2>&1 | tail -2
+  [ "$VISION" = off ] || vision_setup
   echo "done: $0 serve"
+}
+
+vision_setup() {   # the picture file (checked) and the two readers (CPU, card); from the llama.cpp of GGUF_PY: the engine's own older one does not know the qwen4 tokenizer
+  say "pictures"
+  [ -s "$MMPROJ" ] || { curl -fL --retry 5 -C - -o "$MMPROJ.part" https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/mmproj-BF16.gguf
+    echo "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e  $MMPROJ.part" | sha256sum -c && mv "$MMPROJ.part" "$MMPROJ"; }
+  # STRATA_PORTABLE=ON (AVX2): twice as fast here as the AVX-512 build, whose fast attention the reader turns off
+  cmake -S "$HERE/tools/vision" -B "$HERE/build-vision" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTRATA_PORTABLE=ON \
+    -DLLAMA_DIR="$(cd "$GP/.." && pwd)" > "$LOGS/build-vision-configure.log" 2>&1 || { tail -20 "$LOGS/build-vision-configure.log"; exit 1; }
+  nice cmake --build "$HERE/build-vision" --target strata-vision 2>&1 | tail -1
+  cmake -S "$HERE/tools/vision" -B "$HERE/build-vision-hip" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTRATA_PORTABLE=OFF -DLLAMA_DIR="$(cd "$GP/.." && pwd)" \
+    -DSTRATA_VISION_HIP=ON -DSTRATA_VISION_HIP_ARCHS=gfx1100 -DCMAKE_HIP_COMPILER=/opt/rocm/llvm/bin/clang++ -DCMAKE_HIP_COMPILER_ROCM_ROOT=/opt/rocm \
+    -DCMAKE_PREFIX_PATH=/opt/rocm "-DCMAKE_HIP_FLAGS=--rocm-path=/opt/rocm --rocm-device-lib-path=/opt/rocm/amdgcn/bitcode" \
+    > "$LOGS/build-vision-hip-configure.log" 2>&1 || { tail -20 "$LOGS/build-vision-hip-configure.log"; exit 1; }
+  nice cmake --build "$HERE/build-vision-hip" --target strata-vision 2>&1 | tail -1
 }
 
 config() {
   mkdir -p "$LOGS"
-  PLE="$PLE" PROFILE="$PROFILE" U="$U" EXE="$EXE" PORT="$PORT" OWN="$OWN" CTX="$CTX" KVGROW="$KVGROW" PLEIO="$PLEIO" XENV="$XENV" DRAFT="$DRAFT" "$PY" - "$HERE/docs/qwen4/strata-qwen4-best-1gpu.json" "$CFG" <<'PYEOF'
+  PLE="$PLE" PROFILE="$PROFILE" U="$U" EXE="$EXE" PORT="$PORT" OWN="$OWN" CTX="$CTX" KVGROW="$KVGROW" PLEIO="$PLEIO" XENV="$XENV" DRAFT="$DRAFT" \
+  VISION="$VISION" VISION_TOKENS="$VISION_TOKENS" MMPROJ="$MMPROJ" READER="$READER" READER_HIP="$READER_HIP" "$PY" - "$HERE/docs/qwen4/strata-qwen4-best-1gpu.json" "$CFG" <<'PYEOF'
 import json, os, sys
 E = os.environ
 s = open(sys.argv[1]).read()
@@ -88,6 +110,13 @@ if E["KVGROW"] != "1" and "--kv-grow" in a:
     a.remove("--kv-grow")
 elif E["KVGROW"] == "1" and "--kv-grow" not in a:
     a.append("--kv-grow")
+if E["VISION"] != "off":
+    a.append("--vision")
+    c["vision"] = {"exe": E["READER"], "mmproj": E["MMPROJ"], "model": E["U"] + "/qwen4-35b-a3b-trunk40.gguf", "gpu": False,
+                   "max_tokens": int(E["VISION_TOKENS"]), "threads": 16}
+    if E["VISION"] == "gpu":   # the card's reader, with the CPU one to fall back on, and room for the buffers it takes with a picture
+        c["vision"].update(exe=E["READER_HIP"], cpu_exe=E["READER"], gpu=True)
+        a[a.index("--vram-reserve-mib") + 1] = str(int(a[a.index("--vram-reserve-mib") + 1]) + 700)
 json.dump(c, open(sys.argv[2], "w"), indent=1)
 PYEOF
   echo "$CFG"
@@ -100,6 +129,7 @@ case "${1:-serve}" in
   config) config ;;
   stop) stop ;;
   serve)
+    [ "$VISION" = off ] || [ -s "$MMPROJ" -a -x "$READER" -a \( "$VISION" = on -o -x "$READER_HIP" \) ] || { echo "no picture reader yet: VISION=on $0 setup"; exit 1; }
     stop; config >/dev/null
     [ -n "${TUNER:-}" ] && "$TUNER" tune
     [ -x "$EXE" ] || { echo "no engine binary at $EXE; build it first: $0 setup"; exit 1; }
