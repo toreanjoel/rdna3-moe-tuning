@@ -1209,3 +1209,10 @@ stock package (23.8 against 23.6 tok/s, CLI).
   at all the limit is ~42 tok/s until that work gets shorter.
 - No gain (one run each, base 27.1-27.5): 8 CPU threads 23.7, 12 threads 26.0, `DS4_CACHE_INFLIGHT=16` 27.0. Giving layers with
   costlier expert formats more VRAM: simulated only (`alloc.py`), 6.3 -> 6.0 ms of CPU time on held-out traces; not built.
+- GPU work a token by job (rocprofv3, 50 tokens; `rocsum.py`, `outl.py`): 1,579 launches; `mv_q5k` (4.9 GB of Q5_K weights) ~8.2 ms
+  without one 83 ms outlier; ~10 ms of gaps under the profiler. A tiny job in a chain costs ~3.6 us whatever its size (`kb/gap.hip`),
+  so 1,579 of them are ~5.7 ms a token.
+- `mv_q5k_direct_kernel` (default on, `STRATA_DS4_Q5K_DIRECT=0`: the old one): no shared-memory stage, bit-identical in the bench and
+  the unit test. Bench (`kb/q5k.hip`) 7.5 -> 6.2 ms a token; in the engine attention 13.9 -> 13.5 ms and routing 5.34 -> 5.24. Decode
+  26.6 and 26.9 tok/s against 26.7: inside the noise of single CLI runs. Not checked on the server yet.
+- Tried and removed: the same kernel fetching its next step early, 24.2 against 26.2 tok/s. `HIP_FORCE_DEV_KERNARG=1`: no change; 0: slower.

@@ -1090,6 +1090,54 @@ __global__ void __launch_bounds__(kThreads) mv_q5k_kernel(const Jobs J) {
         }
 }
 
+#if defined(STRATA_USE_HIP)
+// mv_q5k_kernel<1> without its shared-memory stage (rdna3-moe-tuning): each lane loads its own sub-block's words (the block's
+// scales, its high bits, its half of the low bits) straight from the row; lanes of a block share the cache lines.  Same sums in the
+// same order: the same bits.  7900 XTX, us a launch: wq_b (5 blocks a row) 61 -> 38, the others 5-10% less.
+// STRATA_DS4_Q5K_DIRECT=0: mv_q5k_kernel
+__global__ void __launch_bounds__(kThreads) mv_q5k_direct_kernel(const Jobs J) {
+    const MvJob& b = J.j[blockIdx.y];
+    const int row = blockIdx.x * kWarps + (threadIdx.x >> 5);
+    if (row >= b.n) return;
+    const int lane = threadIdx.x & 31, ib = lane & 7, sh = 4 * (ib & 1);
+    const uint8_t* w = b.w + (size_t) row * b.ld;
+    const int nsb = b.k / 256 * 8;
+    float acc = 0.0f;
+    for (int kb = lane; kb < nsb; kb += 32) {
+        const uint4* bp = (const uint4*) (w + (size_t) (kb >> 3) * 176);
+        const uint4 h = bp[0], h0 = bp[1], h1 = bp[2], l0 = bp[3 + 2 * (ib >> 1)], l1 = bp[4 + 2 * (ib >> 1)];
+        const int4* xp = (const int4*) (b.xq + (size_t) kb * 32);
+        const int4 xa = xp[0], xb = xp[1];
+        const int bs = 8 * (ib & 3);   // (q4k_scale on the header's words: scales, mins, their low nibbles)
+        int sc, m;
+        if (ib < 4) {
+            sc = (int) ((h.y >> bs) & 63u);
+            m = (int) ((h.z >> bs) & 63u);
+        } else {
+            sc = (int) (((h.w >> bs) & 15u) | (((h.y >> (bs + 6)) & 3u) << 4));
+            m = (int) (((h.w >> (bs + 4)) & 15u) | (((h.z >> (bs + 6)) & 3u) << 4));
+        }
+        const uint16_t dm[2] = {(uint16_t) (h.x & 0xffffu), (uint16_t) (h.x >> 16)};
+        const float d_sc = __fmul_rn(h2f((const uint8_t*) &dm[0]), (float) sc), m_val = __fmul_rn(h2f((const uint8_t*) &dm[1]), (float) m);
+        const uint32_t qh[8] = {h0.x, h0.y, h0.z, h0.w, h1.x, h1.y, h1.z, h1.w}, ql[8] = {l0.x, l0.y, l0.z, l0.w, l1.x, l1.y, l1.z, l1.w};
+        const int xw[8] = {xa.x, xa.y, xa.z, xa.w, xb.x, xb.y, xb.z, xb.w};
+        int dot = 0, xs = 0;
+#pragma unroll
+        for (int t = 0; t < 8; ++t) {
+            dot = __dp4a((int) (((ql[t] >> sh) & 0x0f0f0f0fu) | (((qh[t] >> ib) & 0x01010101u) << 4)), xw[t], dot);
+            xs = __dp4a(0x01010101, xw[t], xs);
+        }
+        acc = fmaf(b.xd[kb], __fsub_rn(__fmul_rn(d_sc, (float) dot), __fmul_rn(m_val, (float) xs)), acc);
+    }
+    const float v = warp_sum(acc);
+    if (lane == 0) b.y[row] = b.alpha * v + (b.bias != nullptr ? b.bias[row] : 0.0f);
+}
+static bool q5k_direct() {
+    static const bool on = [] { const char* v = std::getenv("STRATA_DS4_Q5K_DIRECT"); return v == nullptr || v[0] != '0'; }();
+    return on;
+}
+#endif
+
 // ---------------------------------------------------------------- the prompt sets' light experts
 // A set's experts of a few rows (<= kLightRows: a prompt of a few hundred tokens spreads ~10 over most of 384 experts)
 // in the token kernels' form: each weight sub-block decoded once and dotted with every row's int8 input (rounded per 32
@@ -1585,6 +1633,12 @@ void mv_nc(const Jobs& J, int nj, int max_n, int max_c, cudaStream_t s) {
             }
             if (aligned16) {
                 const dim3 qgrid((unsigned) ((max_n + kWarps - 1) / kWarps), (unsigned) nj);
+#if defined(STRATA_USE_HIP)
+                if (max_c <= 1 && q5k_direct()) {
+                    strata_ds4_launch(mv_q5k_direct_kernel, qgrid, kThreads, 0, s, J);
+                    return;
+                }
+#endif
                 if (max_c <= 1) strata_ds4_launch(mv_q5k_kernel<1>, qgrid, kThreads, 0, s, J);
                 else if (max_c <= 4) strata_ds4_launch(mv_q5k_kernel<4>, qgrid, kThreads, 0, s, J);
                 else if (max_c <= 8) strata_ds4_launch(mv_q5k_kernel<8>, qgrid, kThreads, 0, s, J);
