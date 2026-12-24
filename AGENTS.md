@@ -27,9 +27,13 @@ From `~/work/rdna3` (the launcher sits next to `engine/`, `engine-main/`, `data/
 ./strata-rdna3.sh setup                        # once: Qwen4-35B-A3B UD-Q4_K_M (download, convert, pack, build)
 ./strata-rdna3.sh serve                        # the GPU tune, then the server (the same as `qwen4 serve`)
 ./strata-rdna3.sh stop | status | monitor
-./strata-rdna3.sh iq4xs serve                  # the earlier engine on UD-IQ4_XS (131K context, main-pre-upstream)
+./strata-rdna3.sh iq4xs setup | serve          # the earlier engine on UD-IQ4_XS (131K context, main-pre-upstream)
+./strata-rdna3.sh deepseek setup | serve       # DeepSeek-V4.1-Flash-1214, 1.5-bit (dsv41/), 214 GB
 ./strata-rdna3.sh flashnext install | serve    # Qwen3.8-Flash-Next on the earlier engine
 ```
+
+The IQ4_XS and DeepSeek files are not kept on the maintainer's PC since 2026-12-25 (`setup` downloads them; the numbers stay in
+LOG.md). Do not delete `data/models/Qwen4-35B-A3B/UD-IQ4_XS/...00002-of-00002.gguf`: it is the n-gram table UD-Q4_K_M reads.
 
 All serve `http://127.0.0.1:8080/v1`; only one model fits on the card at a time. Keep the server on `127.0.0.1`
 (`HOST=0.0.0.0` only when the owner asks for the LAN).

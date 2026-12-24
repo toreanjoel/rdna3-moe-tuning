@@ -72,7 +72,8 @@ curl http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/jso
 | `./strata-rdna3.sh serve` | apply the GPU tune and start the server (the same as `qwen4 serve`) |
 | `./strata-rdna3.sh stop` | stop the server |
 | `./strata-rdna3.sh status` | what is running |
-| `./strata-rdna3.sh iq4xs serve` | the earlier engine on UD-IQ4_XS (131K context, branch `main-pre-upstream`) |
+| `./strata-rdna3.sh iq4xs setup` / `serve` | the earlier engine on UD-IQ4_XS: 20.5 GB download, 131K context, branch `main-pre-upstream` ([numbers](#the-earlier-engine-branch-main-pre-upstream)) |
+| `./strata-rdna3.sh deepseek setup` / `serve` | DeepSeek-V4.1-Flash-1214 at 1.5 bits: 214 GB download, needs ~83 GB of RAM ([numbers](#deepseek-v41-flash-1214)) |
 | `./strata-rdna3.sh flashnext install` / `serve` | Qwen3.8-Flash-Next on the earlier engine ([below](#qwen38-flash-next)) |
 
 Setup needs ROCm 7.2 and llama.cpp's `gguf-py` (v1.1.1 or newer); it downloads the model and the agent drafter itself
@@ -152,6 +153,23 @@ not kept on the maintainer's PC:
 ./strata-rdna3.sh flashnext install   # download the model and build its pack (not re-run since the files were removed)
 ./strata-rdna3.sh flashnext serve     # the earlier engine with Flash-Next
 ```
+
+## DeepSeek-V4.1-Flash-1214
+
+Tested on 2026-12-23 at 1.5 bits (GSQ-RCO IQ1_S) and not kept as a daily model: it is much slower than Qwen4-35B here.
+
+| decode tok/s, DSpark off | English 4K / 32K | code 4K / 32K | temperature 1, 4K: English / code |
+|---|---|---|---|
+| Strata 0.2.39's own package | 25.5 / 24.1 | 24.4 / 24.5 | 23.4 / 24.5 |
+| this repo's build, experts placed by recent use | 29.0 / 29.5 | 28.9 / 28.4 | 29.8 / 28.9 |
+
+File edits at temperature 1 went from 30-33 to 48-59 tok/s by guessing from text already in the chat (`STRATA_DS4_SUFFIX=5`, on
+by default). Prompts read at 422 / 1,009 tok/s (4K / 32K, Strata's package). Details: [LOG.md](docs/rdna3-log/LOG.md).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/rdna3-log/img/dsv41-dark.png">
+  <img src="docs/rdna3-log/img/dsv41-light.png" alt="DeepSeek-V4.1-Flash-1214 IQ1_S on one RX 7900 XTX against Qwen3.8-Flash-Next">
+</picture>
 
 ## The earlier engine (branch `main-pre-upstream`)
 

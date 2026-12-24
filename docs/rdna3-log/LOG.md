@@ -1236,3 +1236,34 @@ qwen4 tokenizer). 128K window, server, temperature 1, 900-token answers, 3 runs 
   Real screenshots are not tested yet.
 - Default since the same day, at the owner's request, with a 128K window (was 256K; `CTX=262144` brings it back). Without the reader's files the
   server starts with text only and says so.
+- DSpark with several expert swaps a layer a round (`STRATA_DS4_LAYER_SWAPS`, tried and removed; patch in `bench/dsv41-1223/layer-swaps.patch`;
+  CLI, 4K code prompt, 200 tokens, one run each): 1 swap 21.9 and 22.2 tok/s, 3 swaps 18.4, 6 swaps 13.0; DSpark off 27.6. SSD reads a token
+  21.6 / 11.8, 29.0, 44.2 MB: the model and DSpark together do not fit 92 GB of RAM, so an expert that leaves VRAM is read from the SSD when it
+  is needed again. `DS4_DSPARK_CONF=0.8` 19.1, 0.95 22.3, 0.8 with 2 swaps 20.1. A round writes 3.5-3.9 tokens and its check takes ~143 ms, ~37 ms
+  a token: as long as a token without DSpark (36 ms), before the drafting.
+- Can it reach 40-50 tok/s (looked up 2026-12-23)? Strata's table (0.2.39 notes, nearly all at 1.25 bpw, no prompt or PC given per row): 5070 Ti 30-39,
+  5060 Ti 29-34, 4090 20-25, 3090 26, 7900 XT 8-11, so its rows do not rank the cards. 0.2.40 changes downloads and setup only. Other 7900 XTX
+  reports are 10-15 tok/s (older DeepSeek, 1.75 / 2.0 bpw, older engine: #4800, #5186).
+- RAM here reads at 55 GB/s (16 threads, sequential; sticks rated DDR5-5600). `STRATA_DS4_RAM_SKIP_W` (leaves light experts out, changes the answers;
+  CLI, one run each): off 26.9, 0.05 27.0, 0.10 28.1 tok/s. Not adopted.
+
+### DeepSeek 1214: guessing from the chat's own text, 2026-12-23
+
+Strata's single-chat profile for NVIDIA cards up to 16 GB explains part of its 5070 Ti row. Forced on here (CLI, 4K code prompt, one run each) it gave
+26.7-27.6 tok/s against 28.0: this repo's placement settings already do its part. Its suffix lookahead (the last 6-10 tokens found earlier in the
+chat: what followed them is the guess) was blocked by `--dspark off` and at temperatures above 0. `STRATA_DS4_SUFFIX=N` turns it on by itself, at any
+temperature, up to N tokens a round (`deepseek.sh`: 5). It takes no drafter file.
+
+| server, decode tok/s, 350 tokens at most | guessing off | guessing on (5) |
+|---|---|---|
+| code edit (a 1,800-character file given back), greedy, 1 run | 30.1 | **48.0** |
+| code edit, temp 1, seeds 1 / 2 / 3 | 33.0 / 33.2 / 33.2 | **67.4 / 69.9 / 69.9** |
+| new code, temp 1 | 30.2 / 33.9 / 34.2 | 29.9 / 33.5 / 34.7 |
+| prose, temp 1 | 30.9 / 37.3 / 37.6 | 31.1 / 37.4 / 38.2 |
+
+- CLI, greedy, the edit: 29.2 -> 45.2 (4 tokens) and 45.9 (7), the same token ids in all three runs; 4K code prompt with 7: 29.7.
+- One server run a side, on first, the same prompt repeated a cell (it gets faster as the experts settle). The part of the edit measured is
+  plain copying: the best case. Not the 5-repeat alternating pairs of the adoption rule.
+- Fairer: four different file edits, each asked once, temp 1, 500 tokens, a fresh server each time (guessing on, off, on): off 30.0-33.2 tok/s; on
+  47.6 / 55.4 / 59.3 / 57.0 and 48.1 / 54.5 / 58.7 / 59.0, 95-100% of guesses kept. The 67-70 above is a repeated prompt (experts already in VRAM).
+- Not explained: the first edit through the launcher once ran at 25.2 tok/s; the next start gave 45.8 for the same first request.

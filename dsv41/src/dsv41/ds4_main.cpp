@@ -284,7 +284,7 @@ static double rt_now() { return std::chrono::duration<double, std::milli>(std::c
 // Matches recent exact suffixes (len 4..6) in token history and proposes up to max_drafts following tokens.
 // Includes adaptive backoff when acceptance is low so it never slows non-repetitive text.
 struct SuffixDrafter {
-    bool enabled = false;
+    bool enabled = false, alone = false;
     int max_drafts = 4;
     long long rounds = 0, offered = 0, accepted = 0;
     int win_off = 0, win_acc = 0, win_rounds = 0;
@@ -429,7 +429,9 @@ bool round(strata::ds4::Model& m, int tok, int room, bool spec, float conf_min, 
         }
     }
     // Zero-VRAM Suffix Lookahead fallback (100% lossless bit-exact via Model::verify, greedy, 0 bytes VRAM)
-    if (spec && temperature <= 0.0f && room > 2 && g_suffix.enabled) {
+    // STRATA_DS4_SUFFIX=N (rdna3-moe-tuning): on with up to N drafts, without a drafter file (--dspark off) and at any temperature
+    // (verify keeps a draft with its own probability under the request's sampling, else draws from the rest: the same distribution)
+    if ((g_suffix.alone || (spec && temperature <= 0.0f)) && room > 2 && g_suffix.enabled) {
         std::vector<int> sdrafts;
         if (g_suffix.propose(m.tokens(), tok, room, sdrafts)) {
             int acc = 0, next = -1;
@@ -2774,6 +2776,10 @@ int main(int argc, char** argv) {
     if (!m.load(o, err)) {
         std::fprintf(stderr, "maya-ds4: %s\n", err.c_str());
         return 1;
+    }
+    if (const char* sn = std::getenv("STRATA_DS4_SUFFIX"); sn != nullptr && std::atoi(sn) > 0) {
+        g_suffix.enabled = g_suffix.alone = g_suffix_cli_set = true;
+        g_suffix.max_drafts = std::min(7, std::atoi(sn));   // (a window of 8: the async decode path's most)
     }
     if (!g_suffix_cli_set) {
         if (const char* ev = std::getenv("DS4_SUFFIX")) g_suffix.enabled = std::atoi(ev) != 0;

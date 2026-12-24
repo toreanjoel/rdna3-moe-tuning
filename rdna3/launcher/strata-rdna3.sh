@@ -2,6 +2,7 @@
 # strata-rdna3.sh — install, run and benchmark the RDNA3 Strata fork (nicejunjie/Strata-rdna3) on one RX 7900 XTX.
 # Usage: ./strata-rdna3.sh [setup|serve|perf|stop|status|monitor|tune]   Qwen4-35B-A3B UD-Q4_K_M, the main model (also `qwen4 ...`)
 #        ./strata-rdna3.sh flashnext install | mtp4 | serve | perf | quality | patch | build | bench [lengths]   Qwen3.8-Flash-Next
+#        ./strata-rdna3.sh deepseek [setup|serve|stop|build]   DeepSeek-V4.1-Flash-1214, 1.5-bit (tested 2026-12-23; `setup` downloads its 214 GB again)
 #        ./strata-rdna3.sh iq4xs [setup|build|serve|bench]    the earlier QWEN4_35B engine on UD-IQ4_XS (branch main-pre-upstream)
 #        ./strata-rdna3.sh qwen4 [setup|build|serve|bench]   Qwen4-35B-A3B (README "Qwen4-35B-A3B"); or SETUP=qwen4-1gpu with any command
 # Env: FAST MTP HNORM DVOCAB CUMX CTX HOST PORT SETUP GPUS TUNE SCLK MCLK VO WATTS EPP BOOST, XENV/XARGS (engine overrides), NAME/REPEATS (bench)
@@ -30,6 +31,7 @@ if [ "$FLASHNEXT" = 0 ] && [ -z "$SETUP_GIVEN" ]; then
   esac
 fi
 case "${1:-} ${2:-serve}" in "qwen4 setup"|"qwen4 serve"|"qwen4 stop") shift; set -- q4km "${@:-serve}" ;; esac
+[ "${1:-}" = deepseek ] && { DSCMD=${2:-serve}; set -- deepseek "$DSCMD"; }
 [ "${1:-}" = iq4xs ] && { shift; set -- qwen4 "$@"; }
 [ "${1:-}" = qwen4 ] && { SETUP=qwen4-1gpu; shift; set -- "${@:-serve}"; }   # `./strata-rdna3.sh qwen4 serve` = SETUP=qwen4-1gpu
 QWEN4=0; case "$SETUP" in qwen4*) QWEN4=1 ;; esac    # the Flash-Next tunes below were measured on Flash-Next only
@@ -216,6 +218,9 @@ $(cat /sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference 2>/dev/
 }
 
 serve() {
+  # checked before the running server is stopped
+  [ "$SETUP" != qwen4-1gpu ] || [ -s "$D/models/Qwen4-35B-A3B/UD-IQ4_XS-strata/strata-convert.json" ] || {
+    echo "UD-IQ4_XS is not on this PC: ./strata-rdna3.sh iq4xs setup downloads (20.5 GB) and converts it"; exit 1; }
   [ "${TUNE:-1}" = 1 ] && tune
   stop_all
   cd "$SRC"
@@ -283,10 +288,15 @@ qwen4_setup() {
   [ -d "$GP" ] || { echo "gguf-py not found at $GP (clone llama.cpp v1.1.1 there, or set GGUF_PY)"; exit 1; }
   say "download (resumable)"
   mkdir -p "$M/UD-IQ4_XS" "$M/MTP"
-  for f in UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf \
-           MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf; do
-    curl -fL --retry 5 -C - -o "$M/$f" "$HF/$f" || { echo "download failed: $f"; exit 1; }
-  done
+  # the 11.5 GB n-gram table (00002) is shared with UD-Q4_K_M: kept when the rest of IQ4_XS is removed
+  while read -r sha f; do
+    [ -s "$M/$f" ] && { echo "have $f"; continue; }
+    curl -fL --retry 5 -C - -o "$M/$f.part" "$HF/$f" && echo "$sha  $M/$f.part" | sha256sum -c - && mv "$M/$f.part" "$M/$f" || { echo "download failed: $f"; exit 1; }
+  done <<'EOF'
+9ac1d6d207656af457571f7acd06896f0af1a71c40cd14ea1c99d2c1d2bd1832 UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
+419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4 UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf
+09ee7bbed8eb6e8108c4d5eadbfb34f24e899a74ebae65a6675e7b0d660d7cf6 MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf
+EOF
   cd "$SRC"
   say "rewrite into Strata's tensor layout"
   [ -s "$M/UD-IQ4_XS-strata/strata-convert.json" ] || \
@@ -313,6 +323,15 @@ uninstall() {
 }
 
 case "${1:-}" in
+  deepseek)   # DeepSeek-V4.1-Flash-1214 on this repo's dsv41 engine: ./strata-rdna3.sh deepseek setup|serve|stop|build (DSPARK=on|off)
+    case "${2:-serve}" in
+      setup) D="$D" R="$R" exec "$NEWSRC/rdna3/deepseek.sh" setup ;;
+      serve) D="$D" R="$R" "$NEWSRC/rdna3/deepseek.sh" check || exit 1   # before the running server is stopped
+        if [ "${TUNE:-1}" = 1 ]; then tune; fi; stop_all; HOST="$HOST" PORT="$PORT" LOGS="$R/logs" D="$D" R="$R" exec "$NEWSRC/rdna3/deepseek.sh" serve ;;
+      stop) stop_all ;;
+      build) exec "$NEWSRC/rdna3/build-dsv41.sh" ;;
+      *) echo "deepseek setup|serve|stop|build"; exit 1 ;;
+    esac ;;
   q4km)   # Qwen4-35B-A3B UD-Q4_K_M on Strata-rdna3's q4_lite engine: ./strata-rdna3.sh q4km setup|serve|stop
     shift; case "${1:-serve}" in serve) stop_all ;; stop) stop_all; exit ;; esac
     PY="$SRC/.venv/bin/python" TUNER="$0" D="$D" HOST="$HOST" PORT="$PORT" LOGS="$R/logs" exec "$NEWSRC/rdna3/qwen4-q4km.sh" "${1:-serve}" ;;

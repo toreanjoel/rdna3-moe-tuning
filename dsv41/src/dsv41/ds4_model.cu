@@ -1188,6 +1188,10 @@ struct Model::Impl {
         const uint64_t res = (uint64_t) std::max<int64_t>(0, o.reserve_mib) << 20;
         return (uint64_t) d.total > res ? (uint64_t) d.total - res : 0ull;
     }
+    bool suffix_on() const {   // (the verify windows' buffers are needed without a drafter too)
+        const char* v = std::getenv("STRATA_DS4_SUFFIX");
+        return tight_prof().suffix_lookahead || (v != nullptr && std::atoi(v) > 0);
+    }
     TightVramProfile tight_prof() const {
         if (devs.empty()) return TightVramProfile{};
         cudaDeviceProp pr{};
@@ -3423,7 +3427,7 @@ struct Model::Impl {
                 !dalloc(d, d.n_groups, 4, err))
                 return false;
             if (g.n_mtp > 0 && !dalloc(d, d.tap, (size_t) tap_cap * D, err)) return false;
-            if ((g.n_mtp > 0 || tight_prof().suffix_lookahead) && (int) di == head_dev &&
+            if ((g.n_mtp > 0 || suffix_on()) && (int) di == head_dev &&
                 (!dalloc(d, d_confv, kWin, err) || !dalloc(d, d_ints, 64, err) || !dalloc(d, d_specq, kWin, err)))
                 return false;
             CK(cudaEventCreateWithFlags(&d.ev_out, cudaEventDisableTiming));
@@ -5374,7 +5378,7 @@ struct Model::Impl {
                 }
             }
             if (!dalloc(d, l.win, (size_t) g.win * win_rb(), err, &d.caches)) return false;
-            if ((g.n_mtp > 0 || tight_prof().suffix_lookahead) && !l.mtp) {
+            if ((g.n_mtp > 0 || suffix_on()) && !l.mtp) {
                 if (!dalloc(d, l.ring_bak, (size_t) kWin * win_rb(), err)) return false;
                 // (--parallel: a multi step's verify windows share the window's rows - the ring's backups and the
                 //  compressor's rows by row - and each its own compressor snapshot, one a conversation; Project Maya #611)
