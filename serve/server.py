@@ -5171,6 +5171,12 @@ class Service:
                                  f"prompt ({len(ids)} tokens) leaves no room to answer in the context "
                                  f"({ctx}); requests are never truncated")
             max_new = room
+            # --batch-context: a request without max_tokens would claim the whole context, which fits no batch slot, and
+            # would wait for (and block) everyone else.  It takes the slot's room instead, while that leaves a real answer.
+            slot_ctx = getattr(self.engine, "slot_ctx", 0) or 0
+            slot_room = slot_ctx - CTX_SLACK - len(ids)
+            if getattr(self.engine, "batch", 0) > 1 and slot_ctx // 4 <= slot_room < room:
+                max_new = slot_room
         elif max_new > room:
             if not self.fit_max_tokens:
                 self.forget_prompt(encoded_ids)

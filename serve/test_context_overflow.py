@@ -85,6 +85,21 @@ class ContextOverflow(unittest.TestCase):
                         else:
                             self.assertEqual(set(error), {"type", "message"})
 
+    def test_no_max_tokens_takes_a_batch_slots_room(self):
+        # --batch-context: without max_tokens the request is sized for a slot, unless the prompt leaves it under a quarter
+        # of one, the client asked for a number, or nothing is batched
+        slot = 65536
+        whole = lambda n: CTX - CTX_SLACK - n
+        for batch, slot_ctx, prompt, asked, want in (
+                (2, slot, 1024, None, slot - CTX_SLACK - 1024), (2, slot, 60000, None, whole(60000)),
+                (2, slot, 1024, 100000, 100000), (0, slot, 1024, None, whole(1024)), (2, 0, 1024, None, whole(1024))):
+            with self.subTest(batch=batch, slot_ctx=slot_ctx, prompt=prompt, asked=asked), \
+                    mock.patch.object(self.svc, "encode_prompt", return_value=[ord("x")] * prompt), \
+                    mock.patch.object(self.engine, "batch", batch, create=True), \
+                    mock.patch.object(self.engine, "slot_ctx", slot_ctx, create=True):
+                got = self.svc.prepare([{"role": "user", "content": "hi"}], None, {}, asked)
+                self.assertEqual(got[2], want)
+
     def test_default_service_shortens_an_overshooting_budget_in_every_dialect(self):
         # the Service default (fit_max_tokens on): a prompt that fits is answered, streaming or not; the prompt that
         # alone leaves no room is the 400 of the strict test above

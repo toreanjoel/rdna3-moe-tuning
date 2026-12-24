@@ -18,12 +18,16 @@
 # VISION (off | on (default): read pictures and screenshots on the CPU, text keeps its full speed | gpu: on the card, ~1 s a picture but text at
 # about half speed, its 1.4 GB pushes ~1,000 experts out to RAM (2026-12-23); `setup` fetches the 0.9 GB picture file and builds the
 # readers), VISION_TOKENS (the most tokens a picture may take: 1024 (default) ~5 s for a 1080p screen, 2048 ~15 s and its full detail).
+# PARALLEL (default 1 = one request at a time, the others wait): 2..8 = that many requests decode together (--batch). They share
+# the card's speed and run without DFlash2 drafts while they overlap; a request alone keeps full speed. SLOTCTX (default 65536):
+# the tokens (prompt + reply) a request may hold to run beside others; a longer one waits and runs alone, up to CTX.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 D=${D:-$HOME/work/rdna3/data}; U=${U:-$D/up1208}; M=$D/models/Qwen4-35B-A3B
 EXE=${EXE:-$HERE/build-q4lite/strata}; HOST=${HOST:-127.0.0.1}; PORT=${PORT:-8080}; CTX=${CTX:-131072}; KVGROW=${KVGROW:-1}; OWN=${OWN:-1}
-PLEIO=${PLEIO:-ram}; XENV=${XENV:-}; DRAFT=${DRAFT:-agent}
+PLEIO=${PLEIO:-ram}; XENV=${XENV:-}; PARALLEL=${PARALLEL:-1}; SLOTCTX=${SLOTCTX:-65536}; DRAFT=${DRAFT:-agent}
 VISION_ASKED=${VISION:-}; VISION=${VISION:-on}; VISION_TOKENS=${VISION_TOKENS:-1024}; MMPROJ=$M/mmproj-Qwen4-35B-A3B-BF16.gguf; READER=$HERE/build-vision/bin/strata-vision; READER_HIP=$HERE/build-vision-hip/bin/strata-vision-hip
+case "$PARALLEL" in [1-8]) ;; *) echo "PARALLEL is 1 to 8"; exit 2 ;; esac
 case "$VISION" in on|gpu|off) ;; *) echo "VISION is on, gpu or off"; exit 2 ;; esac
 DF2_AGENT=https://huggingface.co/dari-ai/Qwen4-35B-A3B-DFlash2-Agent/resolve/3c4b6387b3e90fd0bf0cf4b1fbb0a6ae4d26d8f9   # Apache-2.0
 case "$DRAFT" in
@@ -87,7 +91,7 @@ vision_setup() {   # the picture file (checked) and the two readers (CPU, card);
 config() {
   mkdir -p "$LOGS"
   PLE="$PLE" PROFILE="$PROFILE" U="$U" EXE="$EXE" PORT="$PORT" OWN="$OWN" CTX="$CTX" KVGROW="$KVGROW" PLEIO="$PLEIO" XENV="$XENV" DRAFT="$DRAFT" \
-  VISION="$VISION" VISION_TOKENS="$VISION_TOKENS" MMPROJ="$MMPROJ" READER="$READER" READER_HIP="$READER_HIP" "$PY" - "$HERE/docs/qwen4/strata-qwen4-best-1gpu.json" "$CFG" <<'PYEOF'
+  PARALLEL="$PARALLEL" SLOTCTX="$SLOTCTX" VISION="$VISION" VISION_TOKENS="$VISION_TOKENS" MMPROJ="$MMPROJ" READER="$READER" READER_HIP="$READER_HIP" "$PY" - "$HERE/docs/qwen4/strata-qwen4-best-1gpu.json" "$CFG" <<'PYEOF'
 import json, os, sys
 E = os.environ
 s = open(sys.argv[1]).read()
@@ -110,6 +114,9 @@ if E["KVGROW"] != "1" and "--kv-grow" in a:
     a.remove("--kv-grow")
 elif E["KVGROW"] == "1" and "--kv-grow" not in a:
     a.append("--kv-grow")
+if int(E["PARALLEL"]) > 1:
+    c["parallel"] = int(E["PARALLEL"])
+    a += ["--batch-context", E["SLOTCTX"]]
 if E["VISION"] != "off":
     a.append("--vision")
     c["vision"] = {"exe": E["READER"], "mmproj": E["MMPROJ"], "model": E["U"] + "/qwen4-35b-a3b-trunk40.gguf", "gpu": False,
