@@ -86,3 +86,40 @@ def grouped_bars(out_stem, title, subtitle, footnote, groups, panels, hero, fmt=
         fig.text(0.012, -0.35 / fig.get_figheight(), footnote, fontsize=8, color=T["ink2"])
         fig.savefig(f"{out_stem}-{mode}.png", dpi=170, bbox_inches="tight", pad_inches=0.25)
         plt.close(fig)
+
+
+def readme_bars(out_stem, title, subtitle, groups, series, hero, fmt="{:,.0f}"):
+    """A chart for the README: GitHub shows images ~830 px wide, so this one is drawn at exactly twice that (1660 px) with
+    text of 17-24 px on the page. Few bars, no axis, no footnote (say it in the text below the chart).
+    series: [(name, [value per group]), ...]; one series: `hero` is the name of the group to colour."""
+    for mode, T in THEMES.items():
+        plt.rcParams.update({"font.family": "DejaVu Sans", "figure.facecolor": T["bg"], "axes.facecolor": T["bg"],
+                             "savefig.facecolor": T["bg"]})
+        n, G = len(series), len(groups)
+        step = 0.36 * n + 0.24   # inches a group
+        head = 1.45 if n > 1 else 1.05
+        H = head + step * G + 0.1
+        fig = plt.figure(figsize=(8.3, H))
+        ax = fig.add_axes([0.30, 0.1 / H, 0.60, step * G / H])
+        m = max(v for _, vs in series for v in vs)
+        for i, (name, vals) in enumerate(series):
+            for g, v in enumerate(vals):
+                big = (name if n > 1 else groups[g]) == hero
+                y = -(g * step + 0.12 + 0.36 * i + 0.18)
+                ax.barh(y, v, height=0.31, color=T["hero"] if big else T["greys"][1 if mode == "light" else 0], linewidth=0)
+                ax.text(v + m * 0.015, y, fmt.format(v), va="center", ha="left", fontsize=15 if big else 13.5,
+                        color=T["ink"] if big else T["ink2"], fontweight="bold" if big else "normal")
+        for g, name in enumerate(groups):
+            ax.text(-m * 0.02, -(g * step + 0.12 + 0.18 * n), name, va="center", ha="right", fontsize=13.5, color=T["ink"],
+                    fontweight="bold" if n == 1 and name == hero else "normal")
+        ax.set_xlim(0, m)
+        ax.set_ylim(-step * G, 0)
+        ax.axis("off")
+        fig.text(0.02, 1 - 0.42 / H, title, fontsize=17, fontweight="bold", color=T["ink"])
+        fig.text(0.02, 1 - 0.76 / H, subtitle, fontsize=12.5, color=T["ink2"])
+        if n > 1:
+            hs = [plt.Rectangle((0, 0), 1, 1, color=T["hero"] if nm == hero else T["greys"][1 if mode == "light" else 0]) for nm, _ in series]
+            fig.legend(hs, [nm for nm, _ in series], loc="upper left", bbox_to_anchor=(0.008, 1 - 0.84 / H), ncol=n, frameon=False,
+                       fontsize=13, labelcolor=T["ink"], handlelength=1.0, handleheight=1.0, columnspacing=1.6)
+        fig.savefig(f"{out_stem}-{mode}.png", dpi=200)
+        plt.close(fig)
