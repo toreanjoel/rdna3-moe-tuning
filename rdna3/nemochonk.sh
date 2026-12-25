@@ -63,6 +63,9 @@ export NCX_GDP_IN6=${NCX_GDP_IN6:-1}
 # our kernels read weights ahead: the experts' second matrix and the trunk matrices. 2 alternating pairs: greedy 125.2 -> 129.2, temp 1 122.7 -> 127.1 tok/s,
 # the six greedy test answers word for word those of Strata's own settings. (NCX_WSTEP_GGUF=1 gains ~1% more but changes the answers: left off.)
 export NCX_X2_UNROLL=${NCX_X2_UNROLL:-4} NCX_IQ_RA=${NCX_IQ_RA:-4}
+# the routed-expert side in fewer launches (gate + down, combine + norm; bit-identical, 11 = compare). 2 alternating pairs: greedy 129.2 -> 131.6,
+# temp 1 127.2 -> 129.1 tok/s
+export NCX_XCHAIN=${NCX_XCHAIN:-3}
 export HIP_VISIBLE_DEVICES=0
 CFG=$LOGS/nemochonk-$PORT.json; LOG=$LOGS/nemochonk-$PORT.log; mkdir -p "$LOGS"
 "$CONTROL/python/bin/python3" - "$CFG" "$EXE" "$TOK" "$LOG" "$([ "$DRAFT" = on ] && echo "$DRAFTER")" --model "$MODEL" --ctx "$CTX" ${XARGS:-} <<'PY'

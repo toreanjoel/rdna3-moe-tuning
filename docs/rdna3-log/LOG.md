@@ -1300,3 +1300,17 @@ Step by step on short prompts (6 prompts, 300 tokens, real server, alternating p
   changes answers); more experts in VRAM (an 8K window frees room for 500 more: +1%); one row a wave (-5%); shared decode of experts used
   by several tokens (-9%); `HIP_FORCE_DEV_KERNARG`, `HSA_ENABLE_INTERRUPT=0`, `ROC_ACTIVE_WAIT_TIMEOUT` (+-0), `HSA_ENABLE_SDMA=0` (-5%).
 - Next: the routed-expert half of a layer still runs as a chain of small launches and is now the slower half.
+
+Second round, evening of 2026-12-25: fewer launches on the routed-expert side (`NCX_XCHAIN=3`, adopted). The router gate and the latent "down"
+matrix run as one launch, and so do the combine and the RMS norm behind it. Bit-identical to the separate launches (`NCX_XCHAIN=11` compares:
+0 of 9,000 differ, at 1 and at 3 tokens).
+
+| | before | after |
+|---|---|---|
+| fixed window, 3 tokens / 2 / 1, ms | 10.66 / 9.17 / 8.06 | 10.44 / 8.95 / 7.88 |
+| real server, short prompts, greedy, tok/s (2 servers each) | 128.8, 129.5 | 132.6, 130.6 |
+| same, temp 1 | 127.0, 127.4 | 129.0, 129.2 |
+
+- Not adopted: ids and latent written to CPU memory by those same launches (`NCX_XCHAIN` + 4: 10.81 ms, slower); a first expert kernel that
+  keeps all 16 row sums open so more weights load ahead (11.7 ms against 10.5; removed).
+- The `xbench` table above is from before this round.

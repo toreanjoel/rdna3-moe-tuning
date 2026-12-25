@@ -748,6 +748,38 @@ struct Engine {
     int* dw_ids = nullptr;
     uint16_t* hw_lat = nullptr;
     uint32_t* dw_lat = nullptr;
+    // rdna3: NCX_XCHAIN merges launches of the routed side, a sum of: 1 = gate + down, 2 = combine + norm, 4 = the ids and the latent go to the host from the
+    // kernels that make them (needs 1); 8 = also run the separate kernels and compare the bits
+    int xchain = std::getenv("NCX_XCHAIN") ? std::atoi(std::getenv("NCX_XCHAIN")) : 0;
+    bool xc_on = false;               // this layer runs the merged launches
+    const bf16* xc_norm = nullptr;    // its latent norm
+    long xc_n = 0, xc_bad = 0;
+    void xc_check(const char* what, const void* dev_new, const std::vector<uint8_t>& ref) {
+        std::vector<uint8_t> a(ref.size());
+        CK(cudaStreamSynchronize(st));
+        CK(cudaMemcpy(a.data(), dev_new, a.size(), cudaMemcpyDeviceToHost));
+        ++xc_n;
+        if (std::memcmp(a.data(), ref.data(), a.size()) != 0) { ++xc_bad; std::fprintf(stderr, "[xchain] %s DIFFERS\n", what); }
+        if (xc_n % 1000 == 0) std::fprintf(stderr, "[xchain] %ld comparisons, %ld differ\n", xc_n, xc_bad);
+    }
+    std::vector<uint8_t> xc_grab(const void* dev, size_t n) {
+        std::vector<uint8_t> a(n);
+        CK(cudaStreamSynchronize(st));
+        CK(cudaMemcpy(a.data(), dev, n, cudaMemcpyDeviceToHost));
+        return a;
+    }
+    void xc_combine(int T) {  // the combine of a decode window: with the norm behind it when the layer runs merged
+        if (!xc_on || !(xchain & 2)) { ncx::launch_expert_combine(xs.y, d_topk_wts, T, TOPK, d_zroute, st); return; }
+        if (xchain & 8) {
+            ncx::launch_expert_combine(xs.y, d_topk_wts, T, TOPK, d_zroute, st);
+            nc_rmsnorm_bf16(d_zroute, xc_norm, d_znorm, T, LAT, EPS, st);
+            const auto ref = xc_grab(d_znorm, (size_t)T * LAT * 2);
+            nc_combine_norm(xs.y, d_topk_wts, xc_norm, d_znorm, T, TOPK, EPS, st);
+            xc_check("combine + norm", d_znorm, ref);
+            return;
+        }
+        nc_combine_norm(xs.y, d_topk_wts, xc_norm, d_znorm, T, TOPK, EPS, st);
+    }
     std::vector<float> h_zf, h_ycpu;
     float* d_ycpu = nullptr;
     float* h_ycpu_m = nullptr;   // sp-moe: mapped pinned CPU-expert output / pair index of decode steps (T <= 6), read by the scatter kernel in place
@@ -4037,7 +4069,7 @@ void Engine::run_moe_pool(Layer& l, int T, int phase) {
                 ncx::launch_scatter_rows(d_ycpu, d_cpidx, (int)pp.cjobs.size(), xs.y, st);
             }
         }
-        ncx::launch_expert_combine(xs.y, d_topk_wts, T, TOPK, d_zroute, st);
+        xc_combine(T);
         pp.active = false;
         return;
     }
@@ -4054,7 +4086,8 @@ void Engine::run_moe_pool(Layer& l, int T, int phase) {
             tab_flush(l.moe_slot);
         }
         pp.early = early_on && d_tab_all && decode_like && !peer && taps_dir.empty() && !sub_cb;
-        if (host_write && decode_like) ncx::launch_router_to_host(d_topk_ids, d_latent, T, TOPK, LAT, dw_ids, use_cpu ? dw_lat : nullptr, st);
+        if (xc_on && (xchain & 5) == 5) {}  // written by the gate + down and top-k launches
+        else if (host_write && decode_like) ncx::launch_router_to_host(d_topk_ids, d_latent, T, TOPK, LAT, dw_ids, use_cpu ? dw_lat : nullptr, st);
         else CK(cudaMemcpyAsync(h_ids, d_topk_ids, (size_t)P * 4, cudaMemcpyDeviceToHost, st));
         if (use_cpu && !(host_write && decode_like)) CK(cudaMemcpyAsync(h_lat.data(), d_latent, (size_t)T * LAT * 2, cudaMemcpyDeviceToHost, st));
         ncx::launch_expert_prep(d_latent, T, xs, st);
@@ -4423,7 +4456,7 @@ void Engine::run_moe_pool(Layer& l, int T, int phase) {
         if (!pp.redo) return;  // nothing missed: the combine queued in phase 4 is the result
     }
     // Peer mode uses phase 0 only. forward() joins both sets of rows after the shared expert.
-    if (!peer) ncx::launch_expert_combine(xs.y, d_topk_wts, T, TOPK, d_zroute, st);
+    if (!peer) xc_combine(T);
 }
 
 void Engine::reset() {
@@ -4762,7 +4795,7 @@ void Engine::forward(const int* ids, int T) {
     auto moe_tail = [&](Layer& l, bool fr_) {
         if (fr_) nc_rmsnorm_up_fused(d_zroute, l.latent_norm, l.up, d_routed_out, H, EPS, st);
         else if (!(dbgp & 16)) {
-            nc_rmsnorm_bf16(d_zroute, l.latent_norm, d_znorm, T, LAT, EPS, st);
+            if (!xc_on || !(xchain & 2)) nc_rmsnorm_bf16(d_zroute, l.latent_norm, d_znorm, T, LAT, EPS, st);
             bf16_linear(d_znorm, l.up, d_routed_out, T, H, LAT);
         }
     };
@@ -4833,6 +4866,7 @@ void Engine::forward(const int* ids, int T) {
         }
         // shortcut-MoE routed branch reads the PRE-mixer residual
         bool fr = false, dpar = false;
+        xc_on = false;
         if (l.ffn == 2) {
             pmark("pre");
             fr = fuse_decode_ok(T) && !(dbgp & 16);
@@ -4885,7 +4919,25 @@ void Engine::forward(const int* ids, int T) {
                     std::swap(st, st2);
                 }
             }
-            if (!(dbgp & 16)) {
+            xc_on = xchain != 0 && T <= 8 && host_write && !dpar && !peer && !sub_cb && !prof && dbgp == 0 && !tier.full && !direct_pin_ok && !spec_tail && !defer_pool &&
+                    LAT == 768 && taps_dir.empty();
+            if (xc_on) xc_norm = l.latent_norm;
+            if (xc_on && (xchain & 1)) {
+                std::vector<uint8_t> r0, r1, r2, r3;
+                if (xchain & 8) {
+                    bf16_linear(d_shortcut, l.gate, d_router, T, NEXP, H);
+                    bf16_linear(d_shortcut, l.down, d_latent, T, LAT, H);
+                    nc_moe_router_topk(d_router, l.router_bias, d_topk_ids, d_topk_wts, T, NEXP, TOPK, ROUTED_SCALE, true, st);
+                    r0 = xc_grab(d_router, (size_t)T * NEXP * 4); r1 = xc_grab(d_latent, (size_t)T * LAT * 2);
+                    r2 = xc_grab(d_topk_ids, (size_t)T * TOPK * 4); r3 = xc_grab(d_topk_wts, (size_t)T * TOPK * 4);
+                }
+                nc_gate_down(d_shortcut, l.gate, l.down, d_router, d_latent, (xchain & 4) ? reinterpret_cast<bf16*>(dw_lat) : nullptr, T, NEXP, LAT, H, st);
+                nc_moe_router_topk(d_router, l.router_bias, d_topk_ids, d_topk_wts, T, NEXP, TOPK, ROUTED_SCALE, true, st, (xchain & 4) ? dw_ids : nullptr);
+                if (xchain & 8) {
+                    xc_check("gate", d_router, r0); xc_check("down", d_latent, r1); xc_check("ids", d_topk_ids, r2); xc_check("weights", d_topk_wts, r3);
+                    if ((xchain & 4) && (std::memcmp(hw_ids, r2.data(), r2.size()) || std::memcmp(hw_lat, r1.data(), r1.size()))) { ++xc_bad; std::fprintf(stderr, "[xchain] host copy DIFFERS\n"); }
+                }
+            } else if (!(dbgp & 16)) {
             bf16_linear(d_shortcut, l.gate, d_router, T, NEXP, H);
             nc_moe_router_topk(d_router, l.router_bias, d_topk_ids, d_topk_wts, T, NEXP, TOPK, ROUTED_SCALE, true, st);
             }
@@ -4893,7 +4945,7 @@ void Engine::forward(const int* ids, int T) {
             pmark("moe_router");
             if (sub_cb) { sub_cb("shortcut", d_shortcut, (size_t)T * H * 2); sub_cb("router_f32", d_router, (size_t)T * NEXP * 4); sub_cb("topk_ids", d_topk_ids, (size_t)T * TOPK * 4); sub_cb("topk_wts", d_topk_wts, (size_t)T * TOPK * 4); }
             if (dpar) CK(cudaStreamWaitEvent(st, ev_db, 0));
-            else if (!fr && !(dbgp & 16)) bf16_linear(d_shortcut, l.down, d_latent, T, LAT, H);
+            else if (!fr && !(xc_on && (xchain & 1)) && !(dbgp & 16)) bf16_linear(d_shortcut, l.down, d_latent, T, LAT, H);
             if (peer) {
                 peer->dispatch(l.moe_slot, T, d_topk_ids, d_latent, CLAMP, st);  // GPU1 starts now, finish() below joins it
                 if (!tier.full) run_moe_pool(l, T);
