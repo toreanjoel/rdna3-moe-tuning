@@ -1349,3 +1349,30 @@ Third round, night of 2026-12-25: prompt reading, and the processor computes the
 - 89% of the values between an expert's two matrices are zero, and 45% of the groups of 8 (`NCX_ZSTAT=1`). Not worth building: a
   timing probe that does 9/16 of the second matrix (wrong answers, only for its time) shortens a fixed window of 1 / 3 / 8 tokens by 1.6 / 2.4 / 6%,
   and leaving that matrix out completely by 2 / 5 / 16%. Real steps are 2-3 tokens, so at most ~2%, for a new weight layout on the card and the CPU.
+
+### Makdok's prompt kernels, 2026-12-26
+
+[Makdok](https://github.com/Makdok/strata-c2-lite/tree/rx7900xtx) wrote new prompt kernels for this card on Strata 0.2.43 (MIT), without having one. First run on a real
+card here. NemoChonk's engine is now that branch plus this repo's writing kernels, sent back as a [pull request](https://github.com/Makdok/strata-c2-lite/pull/2);
+`rdna3/build-nemochonk.sh` builds one pinned commit, and the copy in `nemochonk/` is gone (last in `0ff76bdf`).
+
+`rdna3/xbench.py`, 5 repeats, 2 fresh servers, no switches set:
+
+| tok/s, 4K / 32K | English | code | temp 1: English | temp 1: code | prompt |
+|---|---|---|---|---|---|
+| 12-25 | 152 / 139 | 160 / 148 | 140 / 128 | 151 / 141 | 2,533 / 2,285 |
+| **now** | **153 / 138** | **160 / 149** | **143 / 129** | **153 / 144** | **2,918 / 3,421** |
+
+Their branch as published against the same with our kernels, no switches set, 3 alternating servers:
+
+| tok/s | their branch | + our kernels |
+|---|---|---|
+| reading a 45K chat | 3,495 | 3,497 |
+| writing short prompts, greedy / temp 1 | 107 / 77 | 158 / 147 |
+| writing in the 45K chat, greedy / temp 1 | 87 / 73 | 109 / 116 |
+
+- Part of that gain is settings: with `NCX_SPEC_SAMPLED=1 NCX_OVERLAP=1 NCX_SH_EARLY=1` their branch writes short prompts at 119 / 111.
+- Predictions on 8,192 tokens against the version before: mean KL 0.0055, same first choice 97.6%, loss 1.759 against 1.756; the same with and without our kernels.
+- HumanEval, greedy, effort low: 157 and 160 of 164; our 12-25 engine with their kernels: 159 and 158.
+- Their kernel check reports 4 errors of 55, all GDP recurrence: 3 to 218 outputs differ from the exact version (gap to Strata's kernel 2.5e-07).
+- Dropped with the old copy: the DFlash2 drafter port (it was off), the wider 0.2.44 attention switches.

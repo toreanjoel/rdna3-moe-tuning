@@ -117,11 +117,11 @@ The smarter model beside Qwen4-35B, added 2026-12-25: 95B in total, 6.7B active 
 |---|---|---|---|---|
 | Strata 0.2.42's ready-made build | 106 / 97 | 113 / 104 | 97 / 92 | 110 / 103 |
 | Strata 0.2.44's ready-made build, drafting at temperature 1 turned on | 116 / 104 | 121 / 111 | 103 / 100 | 119 / 110 |
-| **this repo** | **152 / 139** | **160 / 148** | **140 / 128** | **151 / 141** |
+| this repo, 12-25 | 152 / 139 | 160 / 148 | 140 / 128 | 151 / 141 |
+| **this repo, 12-26: + Makdok's prompt kernels** | **153 / 138** | **160 / 149** | **143 / 129** | **153 / 144** |
 
-Prompts read at 2,533 / 2,285 tok/s (4K / 32K); with Strata 0.2.44's attention kernels (`NCX_IDX_WMMA=1 NCX_MQA_WMMA=1`, off by default) at
-2,802 / 2,788, with slightly lower HumanEval scores (156-157). HumanEval, greedy, low reasoning effort: 160 and 158 of 164 (Qwen4-35B: 158). Mean of 2 fresh-server runs
-of 5 repeats each. What made it faster is in the [log](LOG.md). `DRAFT=off` turns the drafter off. Pictures are not set up for it yet.
+Prompts read at 2,918 / 3,421 tok/s (4K / 32K; 12-25: 2,533 / 2,285) with the prompt kernels [Makdok](https://github.com/Makdok/strata-c2-lite/tree/rx7900xtx) wrote
+for this card. HumanEval, greedy, low reasoning effort: 157 and 160 of 164 (Qwen4-35B: 158). Mean of 2 fresh-server runs of 5 repeats each. What made it faster is in the [log](LOG.md). `DRAFT=off` turns the drafter off. Pictures are not set up for it yet.
 
 ## Qwen3.8-Flash-Next
 
@@ -253,7 +253,7 @@ and how to reproduce it: [`Q5_K_M.md`](Q5_K_M.md).
 |---|---|
 | `src/`, `include/` | the engine (C++ / HIP), from [Strata-rdna3](https://github.com/nicejunjie/Strata-rdna3) |
 | `serve/` | the OpenAI- and Anthropic-compatible server |
-| `nemochonk/` | NemoChonk's engine: Strata 0.2.42's `ncx` runtime with this repo's kernels and parts of Strata 0.2.44 |
+| `rdna3/build-nemochonk.sh` | fetches and builds NemoChonk's engine: [Makdok's Strata branch](https://github.com/Makdok/strata-c2-lite/tree/rx7900xtx) with this repo's writing kernels, one pinned commit |
 | `rdna3/` | setup and serve scripts, benchmark tools, the launcher (`rdna3/launcher/`) |
 | `tools/` | model conversion and packing |
 | `docs/rdna3-log/` | the record: log, tables, charts |

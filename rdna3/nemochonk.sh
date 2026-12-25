@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# rdna3/nemochonk.sh setup|check|serve - NemoChonk-Nano-95B-A7B (GSQ-RCO IQ3_S) on this repo's own engine build (nemochonk/,
+# rdna3/nemochonk.sh setup|check|serve - NemoChonk-Nano-95B-A7B (GSQ-RCO IQ3_S) on Makdok's Strata branch + this repo's kernels (built by
 # rdna3/build-nemochonk.sh). Normally started by the launcher: ./strata-rdna3.sh nemochonk setup|serve|stop|build
 # setup downloads the model (40 GB), the DMTP5 drafter (1.1 GB), the tokenizer and Strata's server package (0.1 GB), all sha256 checked,
 # resumable, then builds the engine. check: is everything here?
@@ -51,30 +51,8 @@ for f in "$MODEL" "$DRAFTER" "$CONTROL/serve/server.py" "$TOK/tekken.json"; do
   [ -s "$f" ] || { echo "NemoChonk is not complete on this PC (no $f): ./strata-rdna3.sh nemochonk setup downloads it"; exit 1; }; done
 [ -x "$EXE" ] || { echo "engine not built: ./strata-rdna3.sh nemochonk build"; exit 1; }
 [ "$CMD" != check ] || exit 0
-export NCX_SPEC_SAMPLED=${NCX_SPEC_SAMPLED:-1}   # draft at temperature > 0 too: every token is still drawn from the model itself
-# mixer and routed experts of a layer at the same time (Strata: off on RDNA3, slower on a 20 GB 7900 XT). Here, 2026-12-25, 3 alternating
-# pairs: greedy 107.4 -> 111.5, temp 1 104.5 -> 108.1 tok/s
-export NCX_OVERLAP=${NCX_OVERLAP:-1}
-# shared expert right behind the mixer, and router results written straight into CPU memory. 2026-12-25, 2 alternating pairs, both on top of
-# overlap: greedy 111.6 -> 119.5, temp 1 108.2 -> 115.5 tok/s
-export NCX_SH_EARLY=${NCX_SH_EARLY:-1} NCX_HOST_WRITE=${NCX_HOST_WRITE:-1}
-# our kernel: the six input matrices of a recurrent layer in one launch (bit-identical). 2 alternating pairs: greedy 119.7 -> 124.9, temp 1 115.5 -> 122.5 tok/s
-export NCX_GDP_IN6=${NCX_GDP_IN6:-1}
-# our kernels read weights ahead: the experts' second matrix and the trunk matrices. 2 alternating pairs: greedy 125.2 -> 129.2, temp 1 122.7 -> 127.1 tok/s,
-# the six greedy test answers word for word those of Strata's own settings. (NCX_WSTEP_GGUF=1 gains ~1% more but changes the answers: left off.)
-export NCX_X2_UNROLL=${NCX_X2_UNROLL:-4} NCX_IQ_RA=${NCX_IQ_RA:-4}
-# the routed-expert side in fewer launches (gate + down, combine + norm; bit-identical, 11 = compare). 2 alternating pairs: greedy 129.2 -> 131.6,
-# temp 1 127.2 -> 129.1 tok/s
-export NCX_XCHAIN=${NCX_XCHAIN:-3}
-# prompt reading: the recurrent layers' scan with each chunk's system in registers (Strata's kernel for RDNA2). 32K prompt 1,678 -> 2,338 tok/s;
-# next-token probabilities as close to the old scan's as the old scan's are to its own with another chunk size
-export NCX_GDP_SCAN=${NCX_GDP_SCAN:-4}
-# Experts that are not on the card are computed by the processor instead of copied over first: ~130 -> ~146 tok/s at temp 1.
-# The processor rounds differently, so answers can differ in wording; HumanEval is the same 160/164. NCX_SPEC_CPU=0 NCX_CPU_EXPERTS=0 = off.
-export NCX_SPEC_CPU=${NCX_SPEC_CPU:-1} NCX_CPU_EXPERTS=${NCX_CPU_EXPERTS:-16}
-# Strata 0.2.44's prompt attention on the matrix units: reads prompts 10-25% faster. Off: HumanEval 157, 156, 157 of 164 with it, 160 and 158 without.
-# NCX_IDX_WMMA=1 NCX_MQA_WMMA=1 = on.
-export NCX_IDX_WMMA=${NCX_IDX_WMMA:-0} NCX_MQA_WMMA=${NCX_MQA_WMMA:-0}
+# The engine sets the switches that measured best on this card by itself; any NCX_* variable set here or outside wins. NCX_R3_DECODE=0 = without the writing
+# ones, NCX_R3=0 = Strata's own kernels, NCX_SPEC_CPU=0 NCX_CPU_EXPERTS=0 = no experts on the processor (its rounding can change an answer's wording).
 export HIP_VISIBLE_DEVICES=0
 CFG=$LOGS/nemochonk-$PORT.json; LOG=$LOGS/nemochonk-$PORT.log; mkdir -p "$LOGS"
 "$CONTROL/python/bin/python3" - "$CFG" "$EXE" "$TOK" "$LOG" "$([ "$DRAFT" = on ] && echo "$DRAFTER")" --model "$MODEL" --ctx "$CTX" ${XARGS:-} <<'PY'
