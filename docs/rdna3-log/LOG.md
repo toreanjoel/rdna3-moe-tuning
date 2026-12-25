@@ -1346,4 +1346,6 @@ Third round, night of 2026-12-25: prompt reading, and the processor computes the
 - Strata 0.2.44's own package for this card, the same night, same file and benchmark (after our runs; served by its 0.2.42 API server; 2 servers): writing
   116 / 104 English, 121 / 111 code, temp 1 103 / 100 and 119 / 110 with `NCX_SPEC_SAMPLED=1`. As shipped it does not draft at temp 1 on this card:
   77 / 74 and 77 / 74 (1 server). Prompts 2,705 / 2,476 tok/s, a little faster than our default, slower than ours with its attention kernels on.
-- 89% of the values between an expert's two matrices are zero, and 45% of the groups of 8 (`NCX_ZSTAT=1`). Next: skip those groups.
+- 89% of the values between an expert's two matrices are zero, and 45% of the groups of 8 (`NCX_ZSTAT=1`). Not worth building: a
+  timing probe that does 9/16 of the second matrix (wrong answers, only for its time) shortens a fixed window of 1 / 3 / 8 tokens by 1.6 / 2.4 / 6%,
+  and leaving that matrix out completely by 2 / 5 / 16%. Real steps are 2-3 tokens, so at most ~2%, for a new weight layout on the card and the CPU.
