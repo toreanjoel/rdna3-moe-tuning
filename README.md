@@ -4,7 +4,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/rdna3-log/img/readme-models-dark.png">
-  <img src="docs/rdna3-log/img/readme-models-light.png" alt="Writing speed in tokens per second, English and code, 4K prompt: Qwen4-35B 229 and 263, NemoChonk 95B 128 and 134, Flash-Next 125B 138 and 158, DeepSeek 1214 29 and 29">
+  <img src="docs/rdna3-log/img/readme-models-light.png" alt="Writing speed in tokens per second, English and code, 4K prompt: Qwen4-35B 229 and 263, NemoChonk 95B 152 and 160, Flash-Next 125B 138 and 158, DeepSeek 1214 29 and 29">
 </picture>
 
 ## Pick a model
@@ -12,7 +12,7 @@
 | model | file | good for | English / code, tok/s | at temperature 1 | smartness | download |
 |---|---|---|---|---|---|---|
 | **Qwen4-35B** | UD-Q4_K_M | speed, everyday chat and tools, pictures | **229 / 263** | 220 / 268 | 24.7 | 35 GB |
-| **NemoChonk-Nano-95B** | GSQ-RCO IQ3_S | harder coding and reasoning | **128 / 134** | 124 / 131 | 35.6 | 41 GB |
+| **NemoChonk-Nano-95B** | GSQ-RCO IQ3_S | harder coding and reasoning | **152 / 160** | 140 / 151 | 35.6 | 41 GB |
 | Qwen3.8-Flash-Next 125B | GSQ-RCO IQ3_S | the first model here, older engine | 138 / 158 | not measured | 28.2 | 82 GB |
 | DeepSeek-V4.1-Flash-1214 | GSQ-RCO IQ1_S | the smartest, but slow | 29 / 29 | 30 / 29 | 40.6 | 214 GB |
 
@@ -47,7 +47,7 @@ Qwen4 also comes as IQ4_XS (34 GB, 218 / 278 tok/s on the [earlier engine](docs/
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/rdna3-log/img/readme-speed-dark.png">
-  <img src="docs/rdna3-log/img/readme-speed-light.png" alt="Writing code with a 4K prompt, this repo against the usual engine: Qwen4-35B 263 against 113 in llama.cpp, NemoChonk 134 against 113 in Strata">
+  <img src="docs/rdna3-log/img/readme-speed-light.png" alt="Writing code with a 4K prompt, this repo against the usual engine: Qwen4-35B 263 against 113 in llama.cpp, NemoChonk 160 against 113 in Strata 0.2.42">
 </picture>
 
 <sub>Writing code, 4K prompt, greedy. Qwen4 against llama.cpp with MTP drafting (IQ4_XS file, 12-05); NemoChonk against Strata 0.2.42's

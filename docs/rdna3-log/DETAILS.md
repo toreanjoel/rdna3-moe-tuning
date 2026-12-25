@@ -116,9 +116,10 @@ The smarter model beside Qwen4-35B, added 2026-12-25: 95B in total, 6.7B active 
 | tok/s | English 4K / 32K | code 4K / 32K | temperature 1: English 4K / 32K | code 4K / 32K |
 |---|---|---|---|---|
 | Strata 0.2.42's ready-made build | 106 / 97 | 113 / 104 | 97 / 92 | 110 / 103 |
-| **this repo** | **128 / 120** | **134 / 126** | **124 / 114** | **131 / 121** |
+| **this repo** | **152 / 139** | **160 / 148** | **140 / 128** | **151 / 141** |
 
-Prompts read at 1,778 / 1,650 tok/s (4K / 32K). HumanEval, greedy, low reasoning effort: 160 of 164 (Qwen4-35B: 158). Mean of 2 fresh-server runs
+Prompts read at 2,533 / 2,285 tok/s (4K / 32K); with Strata 0.2.44's attention kernels (`NCX_IDX_WMMA=1 NCX_MQA_WMMA=1`, off by default) at
+2,802 / 2,788, with slightly lower HumanEval scores (156-157). HumanEval, greedy, low reasoning effort: 160 and 158 of 164 (Qwen4-35B: 158). Mean of 2 fresh-server runs
 of 5 repeats each. What made it faster is in the [log](LOG.md). `DRAFT=off` turns the drafter off. Pictures are not set up for it yet.
 
 ## Qwen3.8-Flash-Next
@@ -251,7 +252,7 @@ and how to reproduce it: [`Q5_K_M.md`](Q5_K_M.md).
 |---|---|
 | `src/`, `include/` | the engine (C++ / HIP), from [Strata-rdna3](https://github.com/nicejunjie/Strata-rdna3) |
 | `serve/` | the OpenAI- and Anthropic-compatible server |
-| `nemochonk/` | NemoChonk's engine: Strata 0.2.42's `ncx` runtime with this repo's kernels |
+| `nemochonk/` | NemoChonk's engine: Strata 0.2.42's `ncx` runtime with this repo's kernels and parts of Strata 0.2.44 |
 | `rdna3/` | setup and serve scripts, benchmark tools, the launcher (`rdna3/launcher/`) |
 | `tools/` | model conversion and packing |
 | `docs/rdna3-log/` | the record: log, tables, charts |

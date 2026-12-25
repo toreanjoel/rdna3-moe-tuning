@@ -42,6 +42,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include "ncx_dflash2.hpp"
 #include <fstream>
 #include <map>
 #include <numeric>
@@ -645,6 +646,8 @@ struct Engine {
     int32_t* h_ids = nullptr;       // pinned [Tmax*10]
     size_t planned_bytes = 0, used_scratch = 0;
     double plan_total_gib = 0;
+    NcxDflash2* df2 = nullptr;  // DFlash2 block drafter (--dflash2 PACK), in place of the MTP layer
+    const uint16_t* emb_row(int t) const { return (const uint16_t*)(emb_host.data() + (size_t)t * emb_row_bytes); }
     double mtp_gib_plan = 0;     // DMTP-5 block weights + its caches (sp-draft): counted in the plan so the pool leaves room for --dmtp5
     double vision_gib_plan = 0;  // Vision pack VRAM counted in the plan when the encoder runs on the GPU (>= 22 GiB budget)
     bool vision_loaded_gpu = false;  // true once vision weights + cuBLAS handle are already resident on GPU before e.load()
@@ -683,6 +686,7 @@ struct Engine {
     size_t idx_scores_elems = 0;
     size_t split_slots_cap = 0, pp_saved_split_slots_cap = 0;
     uint32_t* d_idx_topk_scratch = nullptr;
+    size_t idx_topk_scratch_words = 0;
     int32_t* d_idx_topk = nullptr;
     float* d_router = nullptr;
     int32_t* d_topk_ids = nullptr;
@@ -1953,7 +1957,8 @@ bool Engine::load(const std::string& path, int ctx, int tmax) {
     }
     idx_scores_elems = (size_t)std::min(Tmax, idx_tile()) * (size_t)max_ctx;
     d_idx_scores = dalloc<float>(idx_scores_elems);
-    d_idx_topk_scratch = dalloc<uint32_t>((size_t)2052 + (size_t)max_ctx);
+    idx_topk_scratch_words = std::max<size_t>((size_t)2052 + (size_t)max_ctx, (size_t)8 * (2048 + 8 + 2 * 256));
+    d_idx_topk_scratch = dalloc<uint32_t>(idx_topk_scratch_words);
     logit_rows = want_golden ? std::min(Tmax, 128) : 8;
     d_logits = dalloc<float>((size_t)logit_rows * VOCAB);
     d_xh = dalloc<float>((size_t)8 * 12288);
@@ -4001,6 +4006,14 @@ void Engine::enqueue_async_promos(Layer& l, const std::vector<int>& candidates, 
 }
 
 // MoE routed branch in POOL mode: needs the router ids on the host
+// rdna3: a decode layer's expert table entries and pair list, read by the GPU from mapped host memory in the compute queue. The two small cudaMemcpyAsync it replaces go through
+// the copy engine, and the expert kernels then wait on a signal from another queue, twice in each of the 28 layers. NCX_TAB_KERNEL=0 = the copies.
+struct TabStage { ncx::ExpDesc d[80]; int e[80]; int p[80]; };
+__global__ void k_tab_stage(const TabStage* __restrict__ s, int ne, int np, ncx::ExpDesc* __restrict__ tab, int* __restrict__ pairs) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < ne) tab[s->e[i]] = s->d[i];
+    if (i < np) pairs[i] = s->p[i];
+}
 void Engine::pool_group(const std::vector<int>& experts, const std::vector<std::vector<int>>& by_e, int base_g, int T) {
     // sp-moe: a decode step (T <= 8) stages the table and the pair list in PINNED ring buffers: cudaMemcpyAsync from pageable memory is staged by the driver and
     // blocks the host for ~10-20 us each (2 per layer, 28 layers), while the GPU idles behind it. The ring is safe because the host waits for the router ids of every layer
@@ -4008,6 +4021,28 @@ void Engine::pool_group(const std::vector<int>& experts, const std::vector<std::
     // A filtered pool may have just one slot large enough for a miss. Multi-row
     // decode can then issue more groups than the 16 entries of the pinned ring.
     const bool ring = (T <= 8) && h_tab_ring != nullptr && (!peer || T == 1 || tier.nhot_active >= 16);
+    static const bool tab_kernel = !std::getenv("NCX_TAB_KERNEL") || std::atoi(std::getenv("NCX_TAB_KERNEL")) != 0;
+    static TabStage* stg = nullptr;   // 16 entries, safe for the same reason as the table ring
+    if (tab_kernel && ring && !peer && !stg) CK(cudaMallocHost(&stg, 16 * sizeof(TabStage)));
+    if (tab_kernel && ring && !peer && experts.size() <= 80) {
+        ring_i = (ring_i + 1) & 15;
+        TabStage& g = stg[ring_i];
+        int ne = 0, np = 0;
+        for (int e : experts) {
+            ncx::ExpDesc d = h_tab_meta[(size_t)(base_g + e)];
+            d.base = tier.d_pool + tier.slot_off[(size_t)tier.res[(size_t)(base_g + e)]];
+            g.d[ne] = d;
+            g.e[ne++] = e;
+            for (int p : by_e[(size_t)e]) g.p[np++] = p;
+        }
+        k_tab_stage<<<(std::max(ne, np) + 31) / 32, 32, 0, st>>>(stg + ring_i, ne, np, d_tab, d_pairs);
+#if defined(STRATA_USE_HIP)
+        if (pack.is_gguf) ncx::set_gguf_iq_layer_codes(h_tab_meta[(size_t)base_g].c1, h_tab_meta[(size_t)base_g].c2);
+#endif
+        ncx::set_expert_rows(T);
+        ncx::launch_expert_pairs(d_tab, d_topk_ids, d_pairs, np, TOPK, CLAMP, d_e8p, xs, st);
+        return;
+    }
     std::vector<ncx::ExpDesc> tab_v;
     std::vector<int> pairs_v;
     ncx::ExpDesc* tab = nullptr;
@@ -4677,7 +4712,9 @@ void Engine::run_dsa(Dsa& d, int p0, int T, bool skip_wo) {
                                     smv >= 80, det_topk);
             }
             if (det_topk) {
-                if (topk_fast) ncx::launch_topk_det_fast(d_idx_scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK, st);
+                if (topk_fast && T <= 8 && ncx::launch_topk_par(d_idx_scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK,
+                                                                d_idx_topk_scratch, idx_topk_scratch_words, st)) {}  // Strata 0.2.44; NCX_TOPK_PAR=0 = off
+                else if (topk_fast) ncx::launch_topk_det_fast(d_idx_scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK, st);
                 else ncx::launch_topk_det(d_idx_scores, p0 + t0 + tc, d_idx_topk + (size_t)t0 * DSA_TOPK, p0 + t0, tc, DSA_TOPK, st);
             }
         }
@@ -4748,6 +4785,7 @@ void Engine::forward(const int* ids, int T) {
     auto mixer_body = [&](Layer& l, bool fuse_ffn_read) {
         if ((dbgp & 4) && l.mixer == 1) return;
         if (!normed_ready) nc_wide_read_rmsnorm(d_streams, l.a_read, l.attn_norm, d_normed, T, H, R, EPS, st, pack.is_gguf, nullptr);
+        if (df2) if (const int k = df2->tap_of_block((int)(&l - L.data())); k >= 0) df2->tap(k, (const uint16_t*)d_normed, T, st);
         if (l.mixer == 1) run_gdp(l, T, true);
         else run_dsa(l.dsa, pos, T, true);
         if (rd_wait) CK(cudaStreamWaitEvent(st, ev_rd, 0));  // the routed branch has finished reading the streams
@@ -5127,6 +5165,7 @@ void Engine::forward(const int* ids, int T) {
     if (pf_pending) { CK(cudaStreamWaitEvent(st, ev_pfj, 0)); pf_pending = false; }
     if (use_wstep) flush_wstep(readout, final_norm, d_final_h, nullptr, nullptr, nullptr);
     else nc_wide_read_rmsnorm(d_streams, readout, final_norm, d_final_h, T, H, R, EPS, st, pack.is_gguf, nullptr);
+    if (df2) df2->tap(4, (const uint16_t*)d_final_h, T, st);
     pmark("lastnorm");
     pflush();
     pos += T;
@@ -5352,6 +5391,7 @@ int main(int argc, char** argv) {
 #if defined(STRATA_USE_HIP)
     if (cmd == "vmmtest") return ncx_vmmtest();  // elastic KV buffers: independence + kernel write / read-back
 #endif
+    std::string df2_path;
     std::string model, ids_s, prompts, out, taps, teacher_dir, dmtp_path, vision_pack, vision_mode = "auto", image_path, ids_file, gpu_ids_arg;
     bool info_kv = false;
     bool vision_gpu = false;
@@ -5388,6 +5428,7 @@ int main(int argc, char** argv) {
         else if (a == "--out") out = nx();
         else if (a == "--teacher-dir") teacher_dir = nx();
         else if (a == "--dmtp5") dmtp_path = nx();
+        else if (a == "--dflash2") df2_path = nx();
         else if (a == "--cpu-experts") cpu_experts_arg = std::atoi(nx().c_str());
         else if (a == "--prefix-cache") prefix_cache_arg = std::atoi(nx().c_str());
         else if (a == "--max-ckpts") max_ckpts_arg = std::atoi(nx().c_str());
@@ -5537,6 +5578,7 @@ int main(int argc, char** argv) {
             e.vision_gib_plan = 1.9;
         }
     }
+    if (!df2_path.empty()) { dmtp_path.clear(); e.want_hist = true; e.mtp_gib_plan = 0.60; }  // the drafter's weights, ring and buffers
     if (!dmtp_path.empty()) {
         size_t fb_m = 0, tb_m = 0;
         ncx_mem_info(&fb_m, &tb_m);
@@ -5560,6 +5602,21 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "[ncx] WARNING: drafter failed to load (%s); continuing without speculative drafting\n", dmtp_path.c_str());
         e.mtp.loaded = false;
         e.mtp.pack.close();
+    }
+    if (!df2_path.empty()) {
+        NcxDflash2* d = new NcxDflash2;
+        std::string err;
+        int rows = std::getenv("NCX_DF2_HEAD") ? std::atoi(std::getenv("NCX_DF2_HEAD")) : 131072;  // the head's first rows hold the common tokens
+        rows = std::max(4096, std::min(VOCAB, rows));
+        if (e.embed_t->code != ncx::C_BF16) err = "the model's embedding table is not BF16";
+        if (!err.empty() || !d->load(df2_path, rows, [&e, rows](const uint16_t* x, int n, float* y) { QLin w = e.lm_head; w.N = rows; e.qlin_f32(w, (const bf16*)x, n, y); }, err)) {
+            std::fprintf(stderr, "[ncx] the DFlash2 drafter did not load: %s\n", err.c_str());
+            return 1;
+        }
+        d->set_mask_embedding(e.emb_row(d->mask));
+        gdp_hist_setup(e);
+        e.df2 = d;
+        std::fprintf(stderr, "[ncx] DFlash2 drafter: %.0f MiB of VRAM, head rows %d\n", d->vram_bytes() / 1048576.0, rows);
     }
     if (cmd == "serve") {
         // greedy requests are decoded speculatively (draft from the request's predicted output and the history) when expected hit mass in VRAM reaches 40% (below that the CPU experts matter more and are kept); --spec 0|1 overrides.
@@ -6056,6 +6113,121 @@ int main(int argc, char** argv) {
         res += buf;
         std::printf("%s\n", res.c_str());
         if (!out.empty()) { std::ofstream fo(out); fo << res << "\n"; }
+        return 0;
+    }
+    if (cmd == "df2check") {
+        // df2check --dflash2 PACK --out BASE --first-prompt P [--gen N]: drafts at positions P.. of a dftaps answer (BASE.tok / BASE.taps), one line each: position, 7 tokens, 7 probabilities, ms
+        if (!e.df2) { std::fprintf(stderr, "df2check needs --dflash2\n"); return 1; }
+        std::ifstream ft(out + ".tok", std::ios::binary), fx(out + ".taps", std::ios::binary);
+        std::vector<char> tb((std::istreambuf_iterator<char>(ft)), {}), xb((std::istreambuf_iterator<char>(fx)), {});
+        const int* tok = (const int*)tb.data();
+        const int n = (int)(tb.size() / 4), P = first;
+        const size_t rb = (size_t)NcxDflash2::NTAP * H * 2;
+        if (n <= P || P < 1 || xb.size() != (size_t)n * rb) { std::fprintf(stderr, "df2check: bad files\n"); return 1; }
+        NcxDflash2& d = *e.df2;
+        const int m = std::min(P, d.keep);
+        CK(cudaMemcpy(d.d_tap, xb.data() + (size_t)(P - m) * rb, (size_t)m * rb, cudaMemcpyHostToDevice));
+        d.begin({}, 0);
+        d.commit(tok, P, P, 0, e.st);
+        for (int F = P; F < n - 1 && F < P + (gen > 0 ? gen : 1 << 30); ++F) {
+            int t[7];
+            float q[7];
+            CK(cudaStreamSynchronize(e.st));
+            const double t0 = now_s();
+            d.draft(tok[F], e.emb_row(tok[F]), F, e.st, t, q);
+            const double t1 = now_s();
+            std::printf("D %d", F);
+            for (int v : t) std::printf(" %d", v);
+            for (float v : q) std::printf(" %.4f", v);
+            CK(cudaMemcpy(d.d_tap, xb.data() + (size_t)F * rb, rb, cudaMemcpyHostToDevice));
+            const double t2 = now_s();
+            d.commit(tok + F, 1, 1, F, e.st);
+            CK(cudaStreamSynchronize(e.st));
+            std::printf(" %.3f %.3f\n", 1e3 * (t1 - t0), 1e3 * (now_s() - t2));
+        }
+        std::fprintf(stderr, "[df2check] waiting %.3f ms a draft\n", d.wait_ms / std::max<uint64_t>(1, d.rounds));
+        return 0;
+    }
+    if (cmd == "dftaps") {
+        // dftaps --prompts prompts.json --out DIR --gen G [DFTAPS_TEMP=1 DFTAPS_MINP=0.005 DFTAPS_BLOCKS=3,12,22,32]: writes each answer (temperature 0 = greedy) and, for every
+        // token fed, the drafter's inputs: the normalized mixer input of those blocks, then the final normalized hidden row. DIR/ID.tok int32, DIR/ID.taps bf16 [n, taps, H]
+        std::ifstream f(prompts, std::ios::binary);
+        std::stringstream ss;
+        ss << f.rdbuf();
+        std::string txt = ss.str();
+        ncx::Json j;
+        std::string err;
+        if (!ncx::json_parse(txt.data(), txt.size(), j, err)) { std::fprintf(stderr, "prompts: %s\n", err.c_str()); return 1; }
+        { std::error_code ec; std::filesystem::create_directories(out, ec); if (ec) { std::fprintf(stderr, "cannot create output dir: %s\n", ec.message().c_str()); return 1; } }
+        const double temp = std::getenv("DFTAPS_TEMP") ? std::atof(std::getenv("DFTAPS_TEMP")) : 1.0;
+        const double minp = std::getenv("DFTAPS_MINP") ? std::atof(std::getenv("DFTAPS_MINP")) : 0.005;
+        const std::vector<int> want = parse_ids(std::getenv("DFTAPS_BLOCKS") ? std::getenv("DFTAPS_BLOCKS") : "3,12,22,32");
+        const size_t NT = want.size() + 1;
+        std::vector<uint16_t> taps_h, part;
+        size_t base = 0;
+        int blk = 0;
+        e.sub_cb = [&](const char* name, const void* dev, size_t bytes) {
+            if (std::strcmp(name, "normed") != 0) return;
+            const int b = blk++;
+            for (size_t k = 0; k < want.size(); ++k) {
+                if (want[k] != b) continue;
+                CK(cudaStreamSynchronize(e.st));
+                part.resize(bytes / 2);
+                CK(cudaMemcpy(part.data(), dev, bytes, cudaMemcpyDeviceToHost));
+                for (size_t t = 0; t < part.size() / H; ++t) std::memcpy(&taps_h[(base + t) * NT * H + k * H], &part[t * H], H * 2);
+            }
+        };
+        auto step = [&](const int* t, int T) {
+            taps_h.resize((base + (size_t)T) * NT * H);
+            blk = 0;
+            e.forward(t, T);
+            if (blk != (int)e.L.size()) { std::fprintf(stderr, "dftaps: %d of %zu blocks seen\n", blk, e.L.size()); std::exit(1); }
+            CK(cudaStreamSynchronize(e.st));
+            part.resize((size_t)T * H);
+            CK(cudaMemcpy(part.data(), e.d_final_h, part.size() * 2, cudaMemcpyDeviceToHost));
+            for (int r = 0; r < T; ++r) std::memcpy(&taps_h[(base + (size_t)r) * NT * H + (NT - 1) * H], &part[(size_t)r * H], H * 2);
+            base += (size_t)T;
+        };
+        std::vector<float> row(VOCAB);
+        int done = 0;
+        for (size_t pi = (size_t)first; pi < j.arr.size() && done < max_prompts; ++pi, ++done) {
+            std::vector<int> ids;
+            for (auto& v : j.arr[pi].get("ids")->arr) ids.push_back((int)v.i64());
+            const std::string id = j.arr[pi].get("id")->str;
+            std::mt19937_64 rng(1225 + pi);
+            const int Pn = (int)ids.size();
+            e.reset();
+            base = 0;
+            taps_h.clear();
+            const double t0 = now_s();
+            const int ppc = e.pp_begin(Pn, tmax);
+            int lastT = 0;
+            for (int o = 0; o < Pn; o += ppc) { lastT = std::min(ppc, Pn - o); step(ids.data() + o, lastT); }
+            e.logits(lastT - 1, 1);
+            for (int g = 0; g < gen; ++g) {
+                CK(cudaMemcpy(row.data(), e.d_logits, (size_t)VOCAB * 4, cudaMemcpyDeviceToHost));
+                const int top = (int)(std::max_element(row.begin(), row.end()) - row.begin());
+                int y = top;
+                if (temp > 0) {
+                    double sum = 0;
+                    for (float l : row) { const double p = std::exp((l - row[(size_t)top]) / temp); if (p >= minp) sum += p; }
+                    double u = std::uniform_real_distribution<double>(0, sum)(rng);
+                    for (int t = 0; t < VOCAB; ++t) { const double p = std::exp((row[(size_t)t] - row[(size_t)top]) / temp); if (p >= minp && (u -= p) <= 0) { y = t; break; } }
+                }
+                ids.push_back(y);
+                if (y == 2) break;
+                step(&y, 1);
+                e.logits(0, 1);
+            }
+            const std::string fn = out + "/" + id;
+            FILE* a = std::fopen((fn + ".tok").c_str(), "wb");
+            FILE* b = std::fopen((fn + ".taps").c_str(), "wb");
+            if (!a || !b || std::fwrite(ids.data(), 4, base, a) != base || std::fwrite(taps_h.data(), 2, taps_h.size(), b) != taps_h.size()) { std::fprintf(stderr, "dftaps: write failed\n"); return 1; }
+            std::fclose(a);
+            std::fclose(b);
+            std::printf("DFTAPS %s prompt %d total %zu %.1fs\n", id.c_str(), Pn, base, now_s() - t0);
+            std::fflush(stdout);
+        }
         return 0;
     }
     if (cmd == "gen") {

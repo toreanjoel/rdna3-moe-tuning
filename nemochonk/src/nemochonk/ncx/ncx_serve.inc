@@ -788,6 +788,8 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
         }
         live.insert(live.end(), ids.begin() + reused, ids.end());
         if (mtp_live) e.mtp_begin_request(ids.data(), (int)ids.size());
+        const bool df2_live = e.df2 && g_serve_spec;
+        if (df2_live) e.df2->begin(ids, reused);
         // ---- prefill ----
         const int n = (int)ids.size();
         live_prompt_len = n;
@@ -809,6 +811,7 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
         while (o < n) {
             const int T = ncx::next_serve_prefill_chunk(o, n, pre_tail, ppc, tmax, e.pp_on, e.Tcap, e.Tmax);
             e.forward(ids.data() + o, T);
+            if (df2_live && n - (o + T) < NcxDflash2::RING) e.df2->commit(ids.data() + o, T, T, o, e.st);
             if (mtp_live) mtp_prefill_chunk(e, ids.data(), o, T, n, have_prev);
             o += T;
             if (o == n) e.logits(T - 1, 1);
@@ -870,7 +873,7 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
             }
             const size_t local_exp = e.pack.experts.size() > (size_t)e.peer_expert_count ? (e.pack.experts.size() - (size_t)e.peer_expert_count) : 1;
             const bool peer_shrunk = e.peer_pool && (size_t)e.tier.nhot_active * 4 < local_exp;
-            S.cfg.use_mtp = mtp_live && e.acfg.spec_mtp && !peer_shrunk;  // the MTP cells are filled during prefill and checkpointed (sp-draft)
+            S.cfg.use_mtp = df2_live || (mtp_live && e.acfg.spec_mtp && !peer_shrunk);  // the MTP cells are filled during prefill and checkpointed (sp-draft)
             S.cfg.rho0 = e.acfg.spec_rho0;
             S.cfg.max_t = e.acfg.spec_max_t;
             std::vector<int> pred;
@@ -888,6 +891,8 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
             }
             S.set_prediction(pred);
             S.begin(ids, next);
+            const auto m_dec0 = e.tier.misses;
+            const auto l_dec0 = e.tier.hits + e.tier.misses;
             if (mtp_live) e.mtp_note_tokens(&next, 1);
             const bool cpu_prev = e.cpu_experts_on;
             e.cpu_experts_on = e.spec_allow_cpu_experts();
@@ -929,6 +934,7 @@ static int run_serve_ncx(Engine& e, int tmax, bool prefix_cache, int max_ckpts, 
                 if (strata::core::slot_hold_reached(hold, gen_cnt, max_new)) { finish = "hold"; break; }
             }
             e.cpu_experts_on = cpu_prev;
+            if (std::getenv("NCX_DF2_STATS")) std::fprintf(stderr, "[ncx] DF2 cycles %llu emitted %llu used %llu drafted %llu accepted %llu draft %.2f ms verify %.2f ms, %.1f of %.0f experts missed a cycle\n", (unsigned long long)S.st.cycles, (unsigned long long)S.st.emitted, (unsigned long long)S.st.used[2], (unsigned long long)S.st.drafted[2], (unsigned long long)S.st.accepted[2], 1e3 * S.st.t_draft / std::max<uint64_t>(1, S.st.cycles), 1e3 * S.st.t_verify / std::max<uint64_t>(1, S.st.cycles), (double)(e.tier.misses - m_dec0) / std::max<uint64_t>(1, S.st.cycles), (double)(e.tier.hits + e.tier.misses - l_dec0) / std::max<uint64_t>(1, S.st.cycles));
             if (e.mtp.anchor_ready) { --e.mtp.mpos; e.mtp.anchor_ready = false; }
             if (std::getenv("NCX_SPEC_DEBUG")) std::fprintf(stderr, "[ncx] spec end: live %zu pos %d gen %d finish %s mpos %d\n", live.size(), e.pos, gen_cnt, finish, e.mtp.mpos);
             pred_drafted = S.st.drafted[0]; pred_accepted = S.st.accepted[0];

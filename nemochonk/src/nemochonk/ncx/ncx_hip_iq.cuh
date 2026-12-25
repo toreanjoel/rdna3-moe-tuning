@@ -45,7 +45,7 @@ __device__ __forceinline__ uint16_t rd16_a2(const uint8_t* p) {
 }
 
 __device__ __forceinline__ uint32_t rd32_a2(const uint8_t* p) {
-#if defined(__GFX12__)
+#if defined(__GFX12__) || defined(__GFX11__)   // rdna3: one unaligned 32-bit read instead of two 16-bit ones (same bits)
     uint32_t v;
     __builtin_memcpy(&v, p, sizeof(v));
     return v;
@@ -188,8 +188,9 @@ __device__ __forceinline__ void dec8_i8(const uint8_t* sb, int lane, int& w0, in
         const uint32_t aux = rd32_a2(sb + 66 + ib * 4);
         wsc = d * (0.5f + static_cast<float>(aux >> 28)) * 0.5f;
         const uint8_t sgn = r4_ksigns((aux >> (7 * l)) & 127u);
-        const uint32_t g0 = iqtab::iq3xxs_grid[__ldg(sb + 2 + lane * 2 + 0)];
-        const uint32_t g1 = iqtab::iq3xxs_grid[__ldg(sb + 2 + lane * 2 + 1)];
+        const uint32_t ix = rd16_a2(sb + 2 + lane * 2);   // rdna3: both table indices in one read
+        const uint32_t g0 = iqtab::iq3xxs_grid[ix & 0xFFu];
+        const uint32_t g1 = iqtab::iq3xxs_grid[ix >> 8];
         w0 = sign_negate4(g0, sgn & 0xFu);
         w1 = sign_negate4(g1, sgn >> 4);
     } else if constexpr (CODE == DC_IQ3_S) {
@@ -1646,6 +1647,33 @@ struct IqGrpBuf {
 };
 static IqGrpBuf g_iq_grp;
 
+// NCX_ZSTAT=1 (diagnosis only): how many activation groups going into the second matrix are entirely zero, by group width
+__global__ void k_zstat_hip(const float* __restrict__ hbuf, int np, unsigned long long* __restrict__ c) {
+    const int p = blockIdx.x;
+    if (p >= np) return;
+    const uint32_t* a = reinterpret_cast<const uint32_t*>(hbuf_aq_cptr(hbuf, p)) + threadIdx.x * 8;  // 32 values a thread, 128 threads = 4096
+    unsigned z1 = 0, z8 = 0, z32 = 1;
+    for (int i = 0; i < 8; ++i) {
+        for (int k = 0; k < 4; ++k) z1 += ((a[i] >> (8 * k)) & 0xFFu) == 0u;
+        if (a[i]) z32 = 0;
+        if ((i & 1) && !(a[i] | a[i - 1])) ++z8;
+    }
+    atomicAdd(&c[0], 32ull); atomicAdd(&c[1], (unsigned long long)z1); atomicAdd(&c[2], (unsigned long long)z8); atomicAdd(&c[3], (unsigned long long)z32);
+}
+inline void zstat(const float* hbuf, int np, cudaStream_t st) {
+    static const bool on = std::getenv("NCX_ZSTAT") != nullptr;
+    if (!on || np <= 0) return;
+    static unsigned long long* c = nullptr;
+    static long n = 0;
+    if (!c) { (void)cudaMalloc(&c, 32); (void)cudaMemset(c, 0, 32); }
+    k_zstat_hip<<<np, 128, 0, st>>>(hbuf, np, c);
+    if (++n % 2800) return;
+    unsigned long long h[4];
+    (void)cudaStreamSynchronize(st);
+    (void)cudaMemcpy(h, c, 32, cudaMemcpyDeviceToHost);
+    std::fprintf(stderr, "[zstat] values zero %.1f%%, groups of 8 all zero %.1f%%, groups of 32 all zero %.1f%%\n", 100.0 * h[1] / h[0], 800.0 * h[2] / h[0], 3200.0 * h[3] / h[0]);
+}
+
 inline bool try_launch_expert_pairs_iq_hip(
     const ExpDesc* tab, const int* d_ids, const int* d_pairs, int np, int K10, float clamp_scale,
     ExpertScratch& sc, cudaStream_t st, int mode, int cur_T) {
@@ -1745,6 +1773,7 @@ inline bool try_launch_expert_pairs_iq_hip(
     // Path C: Single-Pair Wave32 DP4A IQ* / R4 Experts (T=1 decode or small fallback)
     if (mode != 2) {
         NCX_HIPIQ_SWITCH_ALL(c1, launch_w1_one, tab, d_ids, d_pairs, np, sc.z, K10, clamp_scale, sc.h, st);
+        zstat(sc.h, np, st);
     }
     if (g_probe) g_probe("x_w1");
     if (mode != 1) {

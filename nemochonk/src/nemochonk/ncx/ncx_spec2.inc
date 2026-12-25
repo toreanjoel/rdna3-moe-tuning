@@ -487,6 +487,16 @@ static void mtp_prefill_chunk(Engine& e, const int* prompt, int o, int T, int Pn
 // Commits Pass 1 cell (mpos advances by 1 if !anchor_ready); Depth 2..7 write tentative ring slots at mpos..mpos+5 without advancing mpos.
 static void mtp_chain(Spec2& S, int y_cur, int rem, std::vector<int>& chain, std::vector<float>& probs) {
     Engine& e = S.e;
+    if (e.df2) {
+        int t[NcxDflash2::DRAFTS];
+        float p[NcxDflash2::DRAFTS];
+        e.df2->draft(y_cur, e.emb_row(y_cur), e.pos, e.st, t, p);
+        const int n = std::max(1, std::min({S.cfg.max_t - 1, rem - 1, (int)NcxDflash2::DRAFTS}));
+        chain.assign(t, t + n);
+        probs.assign(p, p + n);
+        for (int i = 0; i + 1 < n; ++i) if (chain[(size_t)i] == 2) { chain.resize((size_t)i + 1); probs.resize((size_t)i + 1); break; }
+        return;
+    }
     Engine::Mtp& m = e.mtp;
     const int EOS = 2;
     chain.clear();
@@ -534,13 +544,30 @@ static void mtp_chain(Spec2& S, int y_cur, int rem, std::vector<int>& chain, std
 
 // One cycle: y_cur (committed, not yet fed) -> emitted tokens (>= 1; the last one is the new y_cur). Returns false when nothing could be done.
 // `budget` = how many tokens may still be emitted. stop = an EOS was emitted.
+// NCX_CYC=1: where a verify step's time goes, with a wait after each part (so the sum is a little above the real step), by window size
+struct CycProf {
+    bool on = std::getenv("NCX_CYC") != nullptr;
+    double t = 0, acc[9][6] = {};
+    long n[9] = {}, miss[9] = {}, m0 = 0;
+    void start(Engine& e) { if (on) { CK(cudaStreamSynchronize(e.st)); t = now_s(); m0 = (long)e.tier.misses; } }
+    void part(Engine& e, int rows, int k) { if (!on) return; CK(cudaStreamSynchronize(e.st)); const double u = now_s(); acc[rows][k] += u - t; t = u; }
+    void end(Engine& e, int rows) {
+        if (!on) return;
+        ++n[rows]; miss[rows] += (long)e.tier.misses - m0;
+        static long tot = 0;
+        if (++tot % 1000) return;
+        for (int r = 1; r <= 8; ++r) if (n[r]) std::fprintf(stderr, "[cyc] rows %d n %ld: forward %.2f head %.2f sample %.2f state %.2f drafter-context %.2f ms, %.1f misses\n", r, n[r],
+            1e3 * acc[r][0] / n[r], 1e3 * acc[r][1] / n[r], 1e3 * acc[r][2] / n[r], 1e3 * acc[r][3] / n[r], 1e3 * acc[r][4] / n[r], (double)miss[r] / n[r]);
+    }
+};
+static CycProf g_cyc;
 static int spec2_cycle(Spec2& S, int y_cur, int budget, std::vector<int>& emitted, bool& stop, const std::function<int(int)>& sampler = nullptr) {
     Engine& e = S.e;
     Engine::Mtp& m = e.mtp;
     const int EOS = 2;
     emitted.clear();
     stop = false;
-    const bool have_mtp = m.loaded && S.cfg.use_mtp;
+    const bool have_mtp = (m.loaded || e.df2) && S.cfg.use_mtp;
     const double c1 = S.cn[1] ? S.cw[1] : 7.5;
     const double plain_rate = 1.0 / c1;
     ++S.st.cycles;
@@ -640,7 +667,7 @@ static int spec2_cycle(Spec2& S, int y_cur, int budget, std::vector<int>& emitte
         src = c_look.src;
         bin = c_look.bin;
     }
-    if (have_mtp && !mtp_cell_done) {  // keep the MTP cache in step even when no MTP draft is made this cycle (K/V only)
+    if (have_mtp && !e.df2 && !mtp_cell_done) {  // keep the MTP cache in step even when no MTP draft is made this cycle (K/V only)
         if (m.anchor_ready) {
             m.anchor_ready = false;  // anchor KV for (y_cur, h_prev) was already appended in the previous batched catch-up!
         } else {
@@ -659,14 +686,20 @@ static int spec2_cycle(Spec2& S, int y_cur, int budget, std::vector<int>& emitte
     int am[8];
     int n_acc = 0;
     if (K == 0) {
+        g_cyc.start(e);
         e.forward(vt.data(), 1);
+        g_cyc.part(e, 1, 0);
         e.logits(0, 1);
+        g_cyc.part(e, 1, 1);
         am[0] = sampler ? sampler(0) : e.argmax_row0();
     } else {
+        g_cyc.start(e);
         e.record_hist = true;
         e.forward(vt.data(), K + 1);
         e.record_hist = false;
+        g_cyc.part(e, K + 1, 0);
         e.logits(0, K + 1);
+        g_cyc.part(e, K + 1, 1);
         if (sampler) {
             // Target Direct Sample Match: evaluate one target sample per verified row in sequence and stop at the
             // first mismatch or EOS so RNG consumption and emitted tokens match plain decode identically.
@@ -687,8 +720,13 @@ static int spec2_cycle(Spec2& S, int y_cur, int budget, std::vector<int>& emitte
         }
     }
     if (n_acc > budget - 1) n_acc = std::max(0, budget - 1);
+    g_cyc.part(e, K + 1, 2);
     if (K > 0) ncx::launch_gdp_commit(m.d_gdp_commit, m.n_gdp_commit, n_acc + 1, GDP_HEADS, -1e30f, e.st);
     e.pos = pos0 + n_acc + 1;  // the window advanced pos by K + 1: back to "after y_cur + the accepted drafts"
+    g_cyc.part(e, K + 1, 3);
+    if (e.df2) e.df2->commit(vt.data(), n_acc + 1, K + 1, pos0, e.st);
+    g_cyc.part(e, K + 1, 4);
+    g_cyc.end(e, K + 1);
     const double ms = 1e3 * (now_s() - tv0);
     S.st.t_verify += now_s() - tv0;
     S.measured(K + 1, ms);
@@ -728,12 +766,12 @@ static int spec2_cycle(Spec2& S, int y_cur, int budget, std::vector<int>& emitte
     }
     // the next position: history, cursors, SuffixDrafter + MTP dynamic context arena + catch-up
     for (int t : emitted) { S.H.push_back(t); S.note_token(t, false); S.look.note_committed(S.H, t); }
-    if (have_mtp && !emitted.empty()) e.mtp_note_tokens(emitted.data(), (int)emitted.size());
+    if (have_mtp && !e.df2 && !emitted.empty()) e.mtp_note_tokens(emitted.data(), (int)emitted.size());
     if (S.pcur < 0) S.realign();
     // feed back: the trunk consumed y_cur + n_acc drafts; the hidden of the last consumed row is the next h_prev.
     // When n_acc > 0 and decoding continues, batch [chain[0..n_acc-1], bonus] into ONE mtp_kv_only call with save_last_anchor=true
     // so Pass 1 of the next cycle reuses (u0_anchor, x_attn_anchor) via g_reuse with zero redundant W_e/W_h/wk/wv work!
-    if (have_mtp) {
+    if (have_mtp && !e.df2) {
         CK(cudaMemcpyAsync(m.h_prev, e.d_final_h + (size_t)n_acc * H, (size_t)H * 2, cudaMemcpyDeviceToDevice, e.st));
         if (n_acc > 0 && !stop && (int)emitted.size() < budget) {
             int kt[8];

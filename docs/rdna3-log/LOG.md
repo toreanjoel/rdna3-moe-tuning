@@ -1314,3 +1314,33 @@ matrix run as one launch, and so do the combine and the RMS norm behind it. Bit-
 - Not adopted: ids and latent written to CPU memory by those same launches (`NCX_XCHAIN` + 4: 10.81 ms, slower); a first expert kernel that
   keeps all 16 row sums open so more weights load ahead (11.7 ms against 10.5; removed).
 - The `xbench` table above is from before this round.
+
+Third round, night of 2026-12-25: prompt reading, and the processor computes the experts that are not on the card.
+
+`rdna3/xbench.py`, 5 repeats, fresh servers, the mean of 2 a cell (order: before, attention on, attention on, before; then the default twice):
+
+| tok/s, 4K / 32K | English | code | temp 1: English | temp 1: code | prompt |
+|---|---|---|---|---|---|
+| before (`9ee77f5e`) | 131 / 124 | 134 / 127 | 128 / 118 | 134 / 122 | 1,773 / 1,653 |
+| **now** | **152 / 139** | **160 / 148** | **140 / 128** | **151 / 141** | **2,533 / 2,285** |
+| now + Strata's prompt attention | 147 / 137 | 162 / 150 | 138 / 133 | 150 / 143 | 2,802 / 2,788 |
+
+| step | measured | decision |
+|---|---|---|
+| `NCX_GDP_SCAN=4`: the recurrent layers' scan with each chunk's system in registers (Strata wrote it for RDNA2) | server prompts 4K / 32K +40% / +36% | adopted |
+| `NCX_SPEC_CPU=1 NCX_CPU_EXPERTS=16`: missing experts computed by the CPU during drafting too | short prompts: temp 1 ~130 -> ~146, greedy ~125 -> ~151 | adopted |
+| attention kernels for prompts on the matrix units, from Strata 0.2.44 (MIT) | bench 4K 2,150 -> 2,365, 32K 2,200 -> 2,665; server, 45K chat 2,137 -> 2,675 tok/s (2 pairs) | in the code, off by default (`NCX_IDX_WMMA=1 NCX_MQA_WMMA=1`): see HumanEval |
+| exact top-k in several blocks for long chats, from Strata 0.2.44 | 45K chat, CPU experts off, 2 pairs: temp 1 +2%, greedy +1% | adopted |
+| `NCX_TAB_KERNEL=1`: expert table and pair list read by one small kernel instead of two copies through the copy engine | fixed windows 0.5-0.8% shorter, same temp 1 texts | adopted |
+
+- Check of the prompt kernels: next-token probabilities on 8,192 tokens against the version before. New attention kernels: mean KL 0.0045, same first choice
+  97.6%, loss 1.769 against 1.766. For scale, the old scan against the new one: 0.0049, 97.6%. With them switched off: bit-identical.
+- Not taken from Strata 0.2.44: `ncx_hip_dpp.cuh` extended to gfx1100. With it the predictions are garbage in this build (same first choice 17%,
+  mean KL 3.4). Only this build is affected: Strata's own 0.2.44 package for this card predicts correctly (mean KL 0.0045).
+- HumanEval pass@1, greedy, effort low: 160 and 158 of 164 without the new attention kernels, 157, 156 and 157 with them; 160 and 160 before the CPU
+  computed experts. Gaps this small can be chance, but all three runs with the kernels were the lowest, so they are off. The CPU rounds differently from the card, so answers can differ in wording from run to run.
+- Not adopted: 8 or 12 CPU threads, other limits on the CPU's share, other promotion counts (all within noise); `NCX_DIRECT_PIN=1` (55 tok/s);
+  `NCX_SPEC_TAIL=1` (+-0). Fewer reads in the IQ3_XXS decoder: +-0, kept.
+- In the code but off: the DFlash2 drafter (`--dflash2 PACK`; [tlwu's drafter](https://huggingface.co/tlwu/NemoChonk-Nano-95B-A7B-DFlash2)). First pick the same
+  as an offline replay in 98.7% of drafts, 1.77 tokens a step at temp 1 against 1.63-1.71, but 2.1 ms a draft: 138-139 tok/s against 144-148.
+- 89% of the values between an expert's two matrices are zero, and 45% of the groups of 8 (`NCX_ZSTAT=1`). Next: skip those groups.

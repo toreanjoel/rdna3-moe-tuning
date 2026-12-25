@@ -114,6 +114,17 @@ if(WIN32)
   target_link_libraries(ncx PRIVATE ws2_32)
 endif()
 
+# DFlash2 drafter: the Qwen4 engine's drafter kernels (../src/kernels/cuda/dflash2.cu) compiled for hidden 3072, with that engine's headers
+get_filename_component(_q4_root "${_engine_root}/.." ABSOLUTE)
+set(_df2_cu ${_nc_dir}/ncx/ncx_dflash2.cu ${_q4_root}/src/kernels/cuda/dflash2.cu)
+set_source_files_properties(${_df2_cu} PROPERTIES LANGUAGE HIP)
+add_library(ncx_df2 STATIC ${_df2_cu})
+target_include_directories(ncx_df2 PRIVATE ${_nc_dir}/ncx/df2 "${_q4_root}/include/strata/hip_compat" "${_q4_root}/include" ${_nc_dir}/ncx)
+target_compile_definitions(ncx_df2 PRIVATE STRATA_USE_HIP=1 STRATA_WMMA_GFX11=1 STRATA_HIP_ARCHS="gfx1100" STRATA_HAVE_DFLASH2=1)
+target_compile_options(ncx_df2 PRIVATE -include "${_q4_root}/include/strata/hip_compat/cuda_runtime.h" -w -O3)
+target_link_libraries(ncx_df2 PRIVATE hip::host)
+target_link_libraries(ncx PRIVATE ncx_df2)
+
 set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/nc_lbench.cu PROPERTIES LANGUAGE HIP)
 add_executable(nc_lbench ${CMAKE_CURRENT_SOURCE_DIR}/nc_lbench.cu)
 target_link_libraries(nc_lbench PRIVATE nemochonk_core)

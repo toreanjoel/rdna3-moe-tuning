@@ -66,6 +66,15 @@ export NCX_X2_UNROLL=${NCX_X2_UNROLL:-4} NCX_IQ_RA=${NCX_IQ_RA:-4}
 # the routed-expert side in fewer launches (gate + down, combine + norm; bit-identical, 11 = compare). 2 alternating pairs: greedy 129.2 -> 131.6,
 # temp 1 127.2 -> 129.1 tok/s
 export NCX_XCHAIN=${NCX_XCHAIN:-3}
+# prompt reading: the recurrent layers' scan with each chunk's system in registers (Strata's kernel for RDNA2). 32K prompt 1,678 -> 2,338 tok/s;
+# next-token probabilities as close to the old scan's as the old scan's are to its own with another chunk size
+export NCX_GDP_SCAN=${NCX_GDP_SCAN:-4}
+# Experts that are not on the card are computed by the processor instead of copied over first: ~130 -> ~146 tok/s at temp 1.
+# The processor rounds differently, so answers can differ in wording; HumanEval is the same 160/164. NCX_SPEC_CPU=0 NCX_CPU_EXPERTS=0 = off.
+export NCX_SPEC_CPU=${NCX_SPEC_CPU:-1} NCX_CPU_EXPERTS=${NCX_CPU_EXPERTS:-16}
+# Strata 0.2.44's prompt attention on the matrix units: reads prompts 10-25% faster. Off: HumanEval 157, 156, 157 of 164 with it, 160 and 158 without.
+# NCX_IDX_WMMA=1 NCX_MQA_WMMA=1 = on.
+export NCX_IDX_WMMA=${NCX_IDX_WMMA:-0} NCX_MQA_WMMA=${NCX_MQA_WMMA:-0}
 export HIP_VISIBLE_DEVICES=0
 CFG=$LOGS/nemochonk-$PORT.json; LOG=$LOGS/nemochonk-$PORT.log; mkdir -p "$LOGS"
 "$CONTROL/python/bin/python3" - "$CFG" "$EXE" "$TOK" "$LOG" "$([ "$DRAFT" = on ] && echo "$DRAFTER")" --model "$MODEL" --ctx "$CTX" ${XARGS:-} <<'PY'
