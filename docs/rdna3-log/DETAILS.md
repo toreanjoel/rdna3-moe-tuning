@@ -116,6 +116,7 @@ The smarter model beside Qwen4-35B, added 2026-12-25: 95B in total, 6.7B active 
 | tok/s | English 4K / 32K | code 4K / 32K | temperature 1: English 4K / 32K | code 4K / 32K |
 |---|---|---|---|---|
 | Strata 0.2.42's ready-made build | 106 / 97 | 113 / 104 | 97 / 92 | 110 / 103 |
+| Strata 0.2.44's ready-made build, drafting at temperature 1 turned on | 116 / 104 | 121 / 111 | 103 / 100 | 119 / 110 |
 | **this repo** | **152 / 139** | **160 / 148** | **140 / 128** | **151 / 141** |
 
 Prompts read at 2,533 / 2,285 tok/s (4K / 32K); with Strata 0.2.44's attention kernels (`NCX_IDX_WMMA=1 NCX_MQA_WMMA=1`, off by default) at

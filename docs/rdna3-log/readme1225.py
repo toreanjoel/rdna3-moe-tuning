@@ -8,7 +8,7 @@ Q = "Strata-rdna3 q4_lite 12-22 (73d90312 merged), UD-Q4_K_M (greedy)"
 DS = "rdna3-moe-tuning dsv41, recent-use placement, DSpark off"
 rec = lambda label, kind, n: st.mean(r["decode_tps"] for r in rows if r.get("label") == label and r["kind"] == kind and r["length"] == n)   # noqa: E731
 NE = "rdna3-moe-tuning nemochonk 12-25 night, IQ3_S (greedy)"
-NS = "Strata 0.2.42 ready-made build, NemoChonk IQ3_S (greedy)"
+NS = "Strata 0.2.44 ready-made build, temp 1 drafting on, NemoChonk IQ3_S (greedy)"
 both = lambda label: [rec(label, "english", 4096), rec(label, "code", 4096)]   # noqa: E731
 q, ne, ns, ds = both(Q), both(NE), both(NS), both(DS)
 models = [q, ne, [138, 158], ds]

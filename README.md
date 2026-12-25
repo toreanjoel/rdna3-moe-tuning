@@ -47,10 +47,10 @@ Qwen4 also comes as IQ4_XS (34 GB, 218 / 278 tok/s on the [earlier engine](docs/
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/rdna3-log/img/readme-speed-dark.png">
-  <img src="docs/rdna3-log/img/readme-speed-light.png" alt="Writing code with a 4K prompt, this repo against the usual engine: Qwen4-35B 263 against 113 in llama.cpp, NemoChonk 160 against 113 in Strata 0.2.42">
+  <img src="docs/rdna3-log/img/readme-speed-light.png" alt="Writing code with a 4K prompt, this repo against the usual engine: Qwen4-35B 263 against 113 in llama.cpp, NemoChonk 160 against 121 in Strata 0.2.44">
 </picture>
 
-<sub>Writing code, 4K prompt, greedy. Qwen4 against llama.cpp with MTP drafting (IQ4_XS file, 12-05); NemoChonk against Strata 0.2.42's
+<sub>Writing code, 4K prompt, greedy. Qwen4 against llama.cpp with MTP drafting (IQ4_XS file, 12-05); NemoChonk against Strata 0.2.44's
 ready-made build with the same file.</sub>
 
 ## More

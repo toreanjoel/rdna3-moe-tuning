@@ -1343,4 +1343,7 @@ Third round, night of 2026-12-25: prompt reading, and the processor computes the
   `NCX_SPEC_TAIL=1` (+-0). Fewer reads in the IQ3_XXS decoder: +-0, kept.
 - In the code but off: the DFlash2 drafter (`--dflash2 PACK`; [tlwu's drafter](https://huggingface.co/tlwu/NemoChonk-Nano-95B-A7B-DFlash2)). First pick the same
   as an offline replay in 98.7% of drafts, 1.77 tokens a step at temp 1 against 1.63-1.71, but 2.1 ms a draft: 138-139 tok/s against 144-148.
+- Strata 0.2.44's own package for this card, the same night, same file and benchmark (after our runs; served by its 0.2.42 API server; 2 servers): writing
+  116 / 104 English, 121 / 111 code, temp 1 103 / 100 and 119 / 110 with `NCX_SPEC_SAMPLED=1`. As shipped it does not draft at temp 1 on this card:
+  77 / 74 and 77 / 74 (1 server). Prompts 2,705 / 2,476 tok/s, a little faster than our default, slower than ours with its attention kernels on.
 - 89% of the values between an expert's two matrices are zero, and 45% of the groups of 8 (`NCX_ZSTAT=1`). Next: skip those groups.
