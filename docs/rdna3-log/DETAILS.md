@@ -103,6 +103,24 @@ The drafter only proposes. The model decides every token, so answers are the mod
   <img src="img/progress-qwen4-35b-a3b-iq4xs-light.png" alt="Qwen4-35B-A3B IQ4_XS on the earlier engine: every benchmark run, in order">
 </picture>
 
+## NemoChonk-Nano-95B-A7B
+
+The smarter model beside Qwen4-35B, added 2026-12-25: 95B in total, 6.7B active per token. The file is ISTA-DASLab's GSQ-RCO IQ3_S (3.25 bits,
+40 GB). It does not fit on the card: about half of its experts sit in VRAM, the rest in RAM, and the CPU computes the ones that are missing.
+
+```sh
+./strata-rdna3.sh nemochonk setup    # once: 41 GB, sha256 checked, then the engine build
+./strata-rdna3.sh nemochonk serve    # 128K window, drafting on
+```
+
+| tok/s | English 4K / 32K | code 4K / 32K | temperature 1: English 4K / 32K | code 4K / 32K |
+|---|---|---|---|---|
+| Strata 0.2.42's ready-made build | 106 / 97 | 113 / 104 | 97 / 92 | 110 / 103 |
+| **this repo** | **128 / 120** | **134 / 126** | **124 / 114** | **131 / 121** |
+
+Prompts read at 1,778 / 1,650 tok/s (4K / 32K). HumanEval, greedy, low reasoning effort: 160 of 164 (Qwen4-35B: 158). Mean of 2 fresh-server runs
+of 5 repeats each. What made it faster is in the [log](LOG.md). `DRAFT=off` turns the drafter off. Pictures are not set up for it yet.
+
 ## Qwen3.8-Flash-Next
 
 Qwen3.8-Flash-Next (125B, IQ3_S) was this project's first model, supported since 2026-11-20. Qwen4-35B-A3B has been
@@ -233,6 +251,7 @@ and how to reproduce it: [`Q5_K_M.md`](Q5_K_M.md).
 |---|---|
 | `src/`, `include/` | the engine (C++ / HIP), from [Strata-rdna3](https://github.com/nicejunjie/Strata-rdna3) |
 | `serve/` | the OpenAI- and Anthropic-compatible server |
+| `nemochonk/` | NemoChonk's engine: Strata 0.2.42's `ncx` runtime with this repo's kernels |
 | `rdna3/` | setup and serve scripts, benchmark tools, the launcher (`rdna3/launcher/`) |
 | `tools/` | model conversion and packing |
 | `docs/rdna3-log/` | the record: log, tables, charts |

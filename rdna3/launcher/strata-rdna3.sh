@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # strata-rdna3.sh — install, run and benchmark the RDNA3 Strata fork (nicejunjie/Strata-rdna3) on one RX 7900 XTX.
 # Usage: ./strata-rdna3.sh [setup|serve|perf|stop|status|monitor|tune]   Qwen4-35B-A3B UD-Q4_K_M, the main model (also `qwen4 ...`)
+#        ./strata-rdna3.sh nemochonk [setup|serve|stop|build]   NemoChonk-Nano-95B-A7B, the smarter model (41 GB)
 #        ./strata-rdna3.sh flashnext install | mtp4 | serve | perf | quality | patch | build | bench [lengths]   Qwen3.8-Flash-Next
 #        ./strata-rdna3.sh deepseek [setup|serve|stop|build]   DeepSeek-V4.1-Flash-1214, 1.5-bit (tested 2026-12-23; `setup` downloads its 214 GB again)
 #        ./strata-rdna3.sh iq4xs [setup|build|serve|bench]    the earlier QWEN4_35B engine on UD-IQ4_XS (branch main-pre-upstream)
@@ -94,7 +95,7 @@ stop_all() {
   command -v strata >/dev/null && strata launch --stop >/dev/null 2>&1 || true
   ~/.local/bin/strata launch --stop >/dev/null 2>&1 || true
   pkill -TERM -f '[s]trata --serve --pack' || true
-  for _ in $(seq 60); do port_busy || return 0; sleep 1; done
+  for _ in $(seq 60); do { port_busy || pgrep -f '[s]trata-(nemochonk|dsv41) --serve' >/dev/null; } || return 0; sleep 1; done
   echo "port $PORT still busy"; return 1
 }
 
@@ -232,7 +233,7 @@ serve() {
 
 status() {
   port_busy && echo "port $PORT: up" || echo "port $PORT: down"
-  pgrep -af '[e]ngine/strata --serve' | cut -c1-120 || true
+  pgrep -af '[s]trata(-[a-z0-9-]+)? --serve' | cut -c1-120 || true
   rocm-smi --showuse --showpower --showmeminfo vram 2>/dev/null | grep -E 'GPU\[0\]' || true
 }
 
@@ -331,6 +332,15 @@ case "${1:-}" in
       stop) stop_all ;;
       build) exec "$NEWSRC/rdna3/build-dsv41.sh" ;;
       *) echo "deepseek setup|serve|stop|build"; exit 1 ;;
+    esac ;;
+  nemochonk)   # NemoChonk-Nano-95B-A7B on this repo's nemochonk engine: ./strata-rdna3.sh nemochonk setup|serve|stop|build (DRAFT=on|off)
+    case "${2:-serve}" in
+      setup) D="$D" R="$R" exec "$NEWSRC/rdna3/nemochonk.sh" setup ;;
+      serve) D="$D" R="$R" "$NEWSRC/rdna3/nemochonk.sh" check || exit 1   # before the running server is stopped
+        if [ "${TUNE:-1}" = 1 ]; then tune; fi; stop_all; HOST="$HOST" PORT="$PORT" LOGS="$R/logs" D="$D" R="$R" exec "$NEWSRC/rdna3/nemochonk.sh" serve ;;
+      stop) stop_all ;;
+      build) exec "$NEWSRC/rdna3/build-nemochonk.sh" ;;
+      *) echo "nemochonk setup|serve|stop|build"; exit 1 ;;
     esac ;;
   q4km)   # Qwen4-35B-A3B UD-Q4_K_M on Strata-rdna3's q4_lite engine: ./strata-rdna3.sh q4km setup|serve|stop
     shift; case "${1:-serve}" in serve) stop_all ;; stop) stop_all; exit ;; esac

@@ -1267,3 +1267,36 @@ temperature, up to N tokens a round (`deepseek.sh`: 5). It takes no drafter file
 - Fairer: four different file edits, each asked once, temp 1, 500 tokens, a fresh server each time (guessing on, off, on): off 30.0-33.2 tok/s; on
   47.6 / 55.4 / 59.3 / 57.0 and 48.1 / 54.5 / 58.7 / 59.0, 95-100% of guesses kept. The 67-70 above is a repeated prompt (experts already in VRAM).
 - Not explained: the first edit through the launcher once ran at 25.2 tok/s; the next start gave 45.8 for the same first request.
+
+## NemoChonk-Nano-95B-A7B beside Qwen4, 2026-12-25
+
+Mistral's 95B mixture of experts (6.7B active), GSQ-RCO IQ3_S (40 GB) with Strata's DMTP5 drafter, on this repo's build of Strata 0.2.42's
+`ncx` runtime (`nemochonk/`). 7,530 of 14,336 experts in VRAM. Tune 2,300 / 1,250 MHz, 294 W. `rdna3/xbench.py`, 5 repeats, fresh servers
+in the order Strata, ours, ours, Strata; the mean of 2 servers a cell:
+
+| tok/s | English 4K / 32K | code 4K / 32K | temp 1: English | temp 1: code | prompt 4K / 32K |
+|---|---|---|---|---|---|
+| Strata's ready-made build | 106 / 97 | 113 / 104 | 97 / 92 | 110 / 103 | |
+| **ours** | **128 / 120** | **134 / 126** | **124 / 114** | **131 / 121** | 1,778 / 1,650 |
+
+HumanEval pass@1, greedy, effort low: **160 / 164** (Qwen4 158; a gap of 3-4 is noise). No GPU errors.
+
+Step by step on short prompts (6 prompts, 300 tokens, real server, alternating pairs; not in `results.jsonl`):
+
+| step | greedy | temp 1 | decision |
+|---|---|---|---|
+| Strata's RDNA3 defaults (our build measures the same as theirs) | 107.4 | 104.5 | baseline |
+| `NCX_OVERLAP=1`: mixer and routed experts at the same time (Strata: slower on a 20 GB 7900 XT) | 111.5 | 108.1 | adopted (3 pairs) |
+| + `NCX_SH_EARLY=1` (shared expert right behind the mixer) and `NCX_HOST_WRITE=1` (new: router results written into CPU memory by the GPU) | 119.6 | 115.5 | adopted |
+| + `NCX_GDP_IN6=1` (new kernel: a recurrent layer's six input matrices in one launch; bit-identical) | 124.9 | 122.5 | adopted |
+| + `NCX_X2_UNROLL=4 NCX_IQ_RA=4` (new kernels: weights read ahead; trunk part bit-identical) | 129.2 | 127.1 | adopted |
+
+- Where the time goes: a fixed 3-token window with nearly every expert in VRAM took 13.6 ms, about what real use took, so the card's own work is the limit,
+  not the experts fetched from RAM. That window is now 10.6 ms.
+- Greedy answers: overlap moves some experts between CPU and GPU, which round differently, so an answer can change from run to run. With
+  the final settings the six test answers were word for word those of Strata's defaults.
+- Not adopted: `NCX_WSTEP_GGUF=1` (Strata's combined write + read kernel, made to work on GGUF: ~1% faster, but all six greedy answers
+  changed); draft depth 2 / 4 / 5, thresholds and margins (+-0); drafter with 128 experts in VRAM (-6..10%); 8-bit K/V (+1% at temp 1,
+  changes answers); more experts in VRAM (an 8K window frees room for 500 more: +1%); one row a wave (-5%); shared decode of experts used
+  by several tokens (-9%); `HIP_FORCE_DEV_KERNARG`, `HSA_ENABLE_INTERRUPT=0`, `ROC_ACTIVE_WAIT_TIMEOUT` (+-0), `HSA_ENABLE_SDMA=0` (-5%).
+- Next: the routed-expert half of a layer still runs as a chain of small launches and is now the slower half.

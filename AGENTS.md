@@ -8,6 +8,9 @@ engine) with this repo's setup, launcher and measured log on top, trimmed to wha
   (`-DSTRATA_GEOMETRY=q4_lite`, built by `rdna3/qwen4-q4km.sh setup`).
 - **The server** (`serve/`): OpenAI- and Anthropic-compatible API. It imports `strata_control/` and `strata_cli/`,
   so those stay.
+- **NemoChonk's engine** (`nemochonk/`, a copy of Strata 0.2.42's `ncx` runtime with this repo's kernels): `build-nemochonk/strata-nemochonk`
+  (`rdna3/build-nemochonk.sh`), served by `rdna3/nemochonk.sh`, which also holds its measured `NCX_*` defaults. `NCX_GDP_IN6=2
+  NCX_IQ_RA_GEMV=0` compares the combined input kernel with the original bit by bit.
 - **This project's scripts** (`rdna3/`): `qwen4-q4km.sh` (setup and serve), benchmark and quality scripts, the
   launcher snapshot (`rdna3/launcher/`).
 - **Tools** (`tools/`): model conversion, packing, drafter packs, quality comparison.
@@ -28,6 +31,7 @@ From `~/work/rdna3` (the launcher sits next to `engine/`, `engine-main/`, `data/
 ./strata-rdna3.sh serve                        # the GPU tune, then the server (the same as `qwen4 serve`)
 ./strata-rdna3.sh stop | status | monitor
 ./strata-rdna3.sh iq4xs setup | serve          # the earlier engine on UD-IQ4_XS (131K context, main-pre-upstream)
+./strata-rdna3.sh nemochonk setup | serve      # NemoChonk-Nano-95B-A7B, the smarter model (nemochonk/), 41 GB
 ./strata-rdna3.sh deepseek setup | serve       # DeepSeek-V4.1-Flash-1214, 1.5-bit (dsv41/), 214 GB
 ./strata-rdna3.sh flashnext install | serve    # Qwen3.8-Flash-Next on the earlier engine
 ```
